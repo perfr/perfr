@@ -52,6 +52,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "perf_data"
+path = "fuzz_targets/perf_data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpu_topology"
 path = "fuzz_targets/cpu_topology.rs"
 test = false

@@ -57,6 +57,7 @@ perfr-wire = { path = "../perfr-wire" }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+perfr-perf-data = { path = "../perfr-perf-data" }
 perfr-perf-ring = { path = "../perfr-perf-ring" }
 perfr-unwind = { path = "../perfr-unwind" }
 perfr-pystack = { path = "../perfr-pystack" }
@@ -66,3 +67,7 @@ perfr-pystack = { path = "../perfr-pystack" }
 [target.'cfg(windows)'.dependencies]
 perfr-etw = { path = "../perfr-etw" }
 perfr-pystack = { path = "../perfr-pystack" }
+
+# The byte-by-byte perf.data writer, for the tests of the import.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+perfr-perf-data = { path = "../perfr-perf-data", features = ["testing"] }

@@ -552,6 +552,102 @@ fn file_load_bias(mappings: &[MemoryMapping], mapping: &MemoryMapping, file: &Lo
     perfr_maps::load_bias(mappings, mapping, &layout)
 }
 
+/// One file's symbols, asked by where an address is *in the file*: what a
+/// recording made elsewhere has (`perf.data` says which file a sampled
+/// address was in and at what offset), with no process left to read the
+/// maps of.
+#[cfg(target_os = "linux")]
+pub(crate) struct FileSymbols {
+    file: LoadedFile,
+    /// Lower-case hex of the file's build id; empty when it has none.
+    build_id: String,
+}
+
+#[cfg(target_os = "linux")]
+impl FileSymbols {
+    /// The symbols of the ELF file at `path`: `None` when it is not there
+    /// or is not one.
+    pub(crate) fn load(path: &str) -> Option<FileSymbols> {
+        let _load = perfr_api::scope(format!("load symbols: {}", basename(path)));
+        let bytes = try_map_file(path).ok()?;
+        let metadata = parse_elf_metadata(&bytes, path).ok()?;
+        let symbols = sorted_symbols(&bytes, Some(path));
+        let image_base = image_base(&metadata.loadable_segments);
+        Some(FileSymbols { file: LoadedFile { segments: metadata.loadable_segments, symbols, image_base }, build_id: metadata.build_id })
+    }
+
+    /// A file made of its parts, for a test that has no ELF to read:
+    /// segments as `(offset in file, size, virtual address)`.
+    #[cfg(test)]
+    pub(crate) fn from_parts(segments: &[(u64, u64, u64)], mut symbols: Vec<(u64, u64, String)>, build_id: &str) -> FileSymbols {
+        let segments: Vec<ObjectSegment> = segments
+            .iter()
+            .map(|(offset, size, address)| ObjectSegment { offset_in_file: *offset, size_in_file: *size, address: *address, size_in_memory: *size })
+            .collect();
+        sort_symbols(&mut symbols);
+        let image_base = image_base(&segments);
+        FileSymbols { file: LoadedFile { segments, symbols, image_base }, build_id: build_id.to_string() }
+    }
+
+    /// The vDSO of the kernel the service runs on: the image every
+    /// process of this boot maps.
+    pub(crate) fn vdso() -> Option<FileSymbols> {
+        let image = vdso_image()?;
+        let symbols = sorted_symbols(&image, None);
+        // The image is an ELF file like another, with the id of the kernel
+        // build it belongs to.
+        let build_id = parse_elf_metadata(&image, "[vdso]").map(|metadata| metadata.build_id).unwrap_or_default();
+        Some(FileSymbols { file: LoadedFile { segments: Vec::new(), symbols, image_base: 0 }, build_id })
+    }
+
+    pub(crate) fn build_id(&self) -> &str {
+        &self.build_id
+    }
+
+    /// The loadable segment whose bytes in the file include `offset`.
+    fn segment_at(&self, offset: u64) -> Option<&ObjectSegment> {
+        self.file.segments.iter().find(|s| offset >= s.offset_in_file && offset - s.offset_in_file < s.size_in_file)
+    }
+
+    /// The virtual address, in the file's own terms, of the byte at
+    /// `offset`: what its symbol table is keyed by. A segment's address
+    /// is not its offset plus one constant for the whole file (lld moves
+    /// each segment a page further), so the segment the offset is in
+    /// says.
+    fn address_of(&self, offset: u64) -> u64 {
+        match self.segment_at(offset) {
+            Some(segment) => segment.address.wrapping_add(offset - segment.offset_in_file),
+            None => offset.wrapping_add(self.file.image_base),
+        }
+    }
+
+    /// The function the byte at `offset` in the file is in, demangled.
+    pub(crate) fn name_at(&self, offset: u64) -> Option<String> {
+        find_symbol(&self.file.symbols, self.address_of(offset)).map(demangle)
+    }
+
+    /// Where the file's virtual address 0 is in a process that has the
+    /// file's bytes from `pgoff` on mapped at `start`: the load bias an
+    /// unwinder places the image by. The mapping is of the segment that
+    /// begins in the page at `pgoff`; where two segments share that page
+    /// (lld again: the tail of one, the head of the next), a mapping that
+    /// starts there is the later one's. `page` is the size of a page where
+    /// the file was mapped, a power of two: 64 KiB on some arm64 kernels,
+    /// where the page a segment begins in starts well before the one it
+    /// would begin in at 4 KiB.
+    pub(crate) fn load_bias(&self, start: u64, pgoff: u64, page: u64) -> u64 {
+        let page = page.max(1);
+        let segment = self
+            .file
+            .segments
+            .iter()
+            .filter(|s| s.offset_in_file / page * page <= pgoff && pgoff < s.offset_in_file.saturating_add(s.size_in_file.max(1)))
+            .max_by_key(|s| s.offset_in_file);
+        let slide = segment.map_or(self.file.image_base, |s| s.address.wrapping_sub(s.offset_in_file));
+        start.wrapping_sub(pgoff).wrapping_sub(slide)
+    }
+}
+
 /// The first PT_LOAD's virtual address minus its file offset: where the
 /// file's virtual address space starts relative to its bytes. Zero for the
 /// usual layout, 0x200000 for a binary linked with an image base (Unreal).
@@ -815,6 +911,26 @@ fn vdso_image() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lld gives each segment its own page of address space and lets two
+    /// share a page of the file: the text begins where the read-only data
+    /// ends. Which of them a mapping is of depends on where a page starts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_load_bias_of_a_recorded_mapping_takes_the_page_size() {
+        // Read-only data at 0..0x11234, and the text after it in the file,
+        // 64 KiB further on in memory.
+        let file = FileSymbols::from_parts(&[(0, 0x11234, 0), (0x11234, 0x4444, 0x21234)], Vec::new(), "");
+        let at = 0x5555_0000_0000u64;
+        // With 4 KiB pages the text is mapped from the page at 0x11000, and
+        // with 64 KiB pages from the one at 0x10000. Either way the file's
+        // address 0 is where the text's own address says.
+        assert_eq!(file.load_bias(at + 0x21000, 0x11000, 4096), at);
+        assert_eq!(file.load_bias(at + 0x20000, 0x10000, 65536), at);
+        // The read-only data, mapped from the start of the file.
+        assert_eq!(file.load_bias(at, 0, 4096), at);
+        assert_eq!(file.load_bias(at, 0, 65536), at);
+    }
 
     fn symbols() -> Vec<(u64, u64, String)> {
         vec![

@@ -2,8 +2,8 @@
 
 perfr opens files it did not write. A `.perfr.zip` or a `.perfr.stream` can
 come from a colleague, a bug report or a share link; a Chrome or Perfetto
-trace comes from another tool; a remote machine's stream comes over a
-socket. The code that reads them should return an error for bytes it does
+trace, or a Linux `perf.data`, comes from another tool; a remote machine's
+stream comes over a socket. The code that reads them should return an error for bytes it does
 not understand, and never panic, read out of bounds or ask for all of
 memory. These targets feed that code arbitrary bytes under
 [libFuzzer](https://llvm.org/docs/LibFuzzer.html) and AddressSanitizer.
@@ -13,6 +13,7 @@ memory. These targets feed that code arbitrary bytes under
 | `live_stream` | a `.perfr.stream`, or a peer's WebSocket frames | `perfr_live_protocol::decode_all`, then `encode_frame` |
 | `bundle` | a `.perfr.zip`: the zip, the manifest, the Parquet tables | `CaptureBundle::from_zip`, then `to_stream` and `slice` |
 | `chrome_trace` | Chrome Trace Event JSON or a Perfetto proto | `perfr_live_chrome::ingest_collect` |
+| `perf_data` | a Linux `perf.data`, as a page reads one (the service's naming of its frames is not in this target) | `perfr_live_chrome::ingest_collect`, on inputs that begin with `PERFILE2` |
 | `cpu_topology` | the machine a capture says it ran on (a JSON frame) | `CpuTopology::from_json`, then everything the viewer and a hub do with it |
 | `proc_maps` | `/proc/<pid>/maps` | `perfr_maps::parse_maps` |
 

@@ -1607,6 +1607,9 @@ pub struct PerfrLiveApp {
     frame_strip: crate::frame_marks::StripMemo,
     /// The drag of the timeline's window on that strip, while one is held.
     frame_strip_grab: Option<crate::frame_marks::Grab>,
+    /// A `perf.data` that waits for the service's first status; see
+    /// `perf_data_waits_for_status`.
+    held_perf_data: Option<egui::DroppedFile>,
     #[cfg(target_arch = "wasm32")]
     pending_file: chrome_load::PendingFile,
     /// The file `?trace=` named. Apart from `pending_file`: the reader
@@ -2498,6 +2501,7 @@ impl PerfrLiveApp {
             frame_series: None,
             frame_strip: crate::frame_marks::StripMemo::default(),
             frame_strip_grab: None,
+            held_perf_data: None,
             #[cfg(target_arch = "wasm32")]
             pending_file: {
                 let p = chrome_load::new_pending_file();
@@ -2628,6 +2632,25 @@ impl PerfrLiveApp {
     #[inline(always)]
     fn has_service(&self) -> bool {
         self.host.service() && self.static_capture.is_none()
+    }
+
+    /// Whether a `perf.data` goes to the service rather than being read
+    /// here. The file holds addresses, not names: the service reads the
+    /// names from the binaries on its machine (and unwinds the stack
+    /// copies of a `--call-graph dwarf` recording), which a page cannot.
+    /// Read here, the frames are `module+0xoffset`.
+    fn opens_perf_data(&self) -> bool {
+        self.has_service() && self.status.perf_data
+    }
+
+    /// Whether a `perf.data` is held a moment instead of being opened:
+    /// there is a service, and its first `/api/status` has not said yet
+    /// whether it opens them. Read now (a file named on the command line,
+    /// a drop on a page that is still starting), it would be drawn with
+    /// addresses a service was about to name. Not for longer than a link
+    /// takes to be called lost.
+    fn perf_data_waits_for_status(&self) -> bool {
+        self.has_service() && !self.got_status && self.now_s < LINK_STALE_S
     }
 
     /// Reports a failure of something the reader asked for. See `notice`.
@@ -3908,6 +3931,13 @@ impl PerfrLiveApp {
     }
 
     fn pump_trace_load(&mut self) {
+        if self.held_perf_data.is_some() {
+            if self.perf_data_waits_for_status() {
+                self.needs_repaint = true;
+            } else if let Some(file) = self.held_perf_data.take() {
+                self.open_dropped_file(&file);
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         {
             // What `?trace=` named: a trace to draw, never a capture to
@@ -3931,6 +3961,16 @@ impl PerfrLiveApp {
                     } else {
                         self.fail(bundle_needs_service(&file.name()));
                     }
+                } else if chrome_load::is_perf_data_name(&file.name()) && self.perf_data_waits_for_status() {
+                    // Asked again at the next frame.
+                    if let Ok(mut slot) = self.pending_file.lock() {
+                        *slot = Some(file);
+                    }
+                    self.needs_repaint = true;
+                } else if chrome_load::is_perf_data_name(&file.name()) && self.opens_perf_data() {
+                    // The service names the frames; see `opens_perf_data`.
+                    self.import_pending = true;
+                    self.net.import_capture_file(file);
                 } else {
                     self.begin_trace_load(chrome_load::start_wasm_file(file));
                 }
@@ -4096,8 +4136,32 @@ impl PerfrLiveApp {
             return;
         }
         if !chrome_load::is_trace_name(&name) {
-            self.fail(format!("Not a Chrome or Perfetto trace: {name}"));
+            self.fail(format!("Not a Chrome or Perfetto trace, or a perf.data: {name}"));
             return;
+        }
+        if chrome_load::is_perf_data_name(&name) && self.perf_data_waits_for_status() {
+            self.held_perf_data = Some(f.clone());
+            self.needs_repaint = true;
+            return;
+        }
+        if chrome_load::is_perf_data_name(&name) && self.opens_perf_data() {
+            // The service names the frames; see `opens_perf_data`.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = &f.path {
+                match std::fs::read(path) {
+                    Ok(bytes) => {
+                        self.import_pending = true;
+                        self.net.import_capture(bytes);
+                    }
+                    Err(e) => self.fail(format!("{name}: {e}")),
+                }
+                return;
+            }
+            if let Some(bytes) = &f.bytes {
+                self.import_pending = true;
+                self.net.import_capture(bytes.to_vec());
+                return;
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -4867,6 +4931,7 @@ impl PerfrLiveApp {
                     target_pids: self.status.target_pids.clone(),
                     service_pid: self.status.service_pid,
                     hooks: self.status.hooks,
+                    perf_data: self.status.perf_data,
                     // This frame is the WebSocket's stats push, which carries
                     // no control state; keep what /api/status last said.
                     instrumentation: self.status.instrumentation.clone(),
@@ -5087,7 +5152,7 @@ impl PerfrLiveApp {
 
     fn transport_open(&mut self, ui: &mut Ui) {
         if pill(ui, "Open", false)
-            .on_hover_text("Open a saved capture (.perfr.zip, .perfr.stream), a Chrome trace (.json / .json.gz) or a Perfetto trace (.pftrace / .pb) — or drop the file on the page")
+            .on_hover_text("Open a saved capture (.perfr.zip, .perfr.stream), a Chrome trace (.json / .json.gz), a Perfetto trace (.pftrace / .pb) or a Linux perf.data — or drop the file on the page")
             .clicked()
         {
             self.open_file_dialog();
@@ -5126,7 +5191,7 @@ impl PerfrLiveApp {
         }
         if ui
             .button("Open…")
-            .on_hover_text("Open a saved capture (.perfr.zip, .perfr.stream), a Chrome trace (.json / .json.gz) or a Perfetto trace (.pftrace / .pb) — or drop the file on the page")
+            .on_hover_text("Open a saved capture (.perfr.zip, .perfr.stream), a Chrome trace (.json / .json.gz), a Perfetto trace (.pftrace / .pb) or a Linux perf.data — or drop the file on the page")
             .clicked()
         {
             self.open_file_dialog();
@@ -5677,7 +5742,7 @@ impl PerfrLiveApp {
         if enabled {
             "Upload this capture and get a link. Sign-in is required; the size is shown before anything is sent."
         } else if self.trace_name.is_some() {
-            "An imported Chrome or Perfetto trace cannot be shared yet."
+            "An imported Chrome or Perfetto trace, or a perf.data, cannot be shared yet."
         } else if self.held_stream.is_in_part() {
             "Only part of the capture arrived, so there is nothing to share. Reload the page to fetch it again."
         } else if self.held_stream.is_loading() || (self.static_capture.is_some() && self.held_stream.bytes().is_none()) {
@@ -7343,7 +7408,7 @@ impl PerfrLiveApp {
                 ui.painter().text(
                     body.center(),
                     Align2::CENTER_CENTER,
-                    "Drop a Chrome (.json / .json.gz) or Perfetto (.pftrace) trace",
+                    "Drop a Chrome (.json / .json.gz) or Perfetto (.pftrace) trace, or a perf.data",
                     FontId::new(15.0, fonts::medium()),
                     theme::TEXT(),
                 );
@@ -15899,7 +15964,7 @@ fn paint_empty(ui: &Ui, rect: Rect, dropping: bool, service: bool) {
         rect.center() + Vec2::new(0.0, -10.0),
         Align2::CENTER_CENTER,
         if dropping && service {
-            "Drop Chrome / Perfetto trace"
+            "Drop a trace or a perf.data"
         } else if dropping {
             "Drop a capture or a trace"
         } else if service {
@@ -15914,9 +15979,9 @@ fn paint_empty(ui: &Ui, rect: Rect, dropping: bool, service: bool) {
         rect.center() + Vec2::new(0.0, 12.0),
         Align2::CENTER_CENTER,
         if service {
-            "Open or drop a Chrome .json  ·  or Record a process"
+            "Open or drop a Chrome .json or a perf.data  ·  or Record a process"
         } else {
-            "Open or drop a .perfr.stream, a Chrome .json or a Perfetto trace"
+            "Open or drop a .perfr.stream, a Chrome .json, a Perfetto trace or a perf.data"
         },
         FontId::new(12.0, FontFamily::Proportional),
         muted(),

@@ -40,6 +40,7 @@ members = [
     "crates/perfr-story",
     "crates/perfr-maps",
     "crates/perfr-object",
+    "crates/perfr-perf-data",
     "crates/perfr-perf-records",
     "crates/perfr-perf-ring",
     "crates/perfr-pystack",

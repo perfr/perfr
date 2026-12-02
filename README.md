@@ -156,6 +156,18 @@ limits.
 | macOS (Intel and Apple silicon) | Manual scopes and Frida function hooks. Native tests pass on both architectures. Attaching needs a task port; code signing, the hardened runtime, and SIP can refuse it. Shared-cache images whose symbols Frida cannot read may be missing from the function list. No call-stack sampling, scheduler, thread states, live disassembly, GPU lanes, or auto-profiling. The release binary is universal and ad-hoc signed, not notarized. |
 | Windows x86-64 | Sampling at a fixed 1 kHz with the kernel's stack walks, scheduler, thread states, Frida hooks, manual scopes, disassembly (no source lines yet), symbols from PDBs and export tables. The scheduler, thread states and sampling come from the NT Kernel Logger (ETW) and need an elevated prompt; scopes and hooks do not. No auto-profiling, kernel hook engine, or GPU lanes. The release binaries link the C runtime statically and are not code-signed. |
 
+## Files from other tools
+
+**Open**, or a drop on the page, also takes a Chrome trace (`.json`,
+`.json.gz`), a Perfetto trace (`.pftrace`, `.pb`) and the `perf.data` that
+Linux `perf record` writes. A `perf.data` holds addresses and no function
+names. The service on Linux reads the names from the binaries on its machine,
+as `perf report` does, and unwinds a `--call-graph dwarf` recording. A page
+with no service behind it, or with a macOS or Windows one, reads the file
+itself and shows each frame as `module+0xoffset`.
+[Everywhere](docs/manual/everywhere.md#linux-perf-recordings) in the manual
+has what is read and what is not.
+
 ## Build from source
 
 For development on any platform, one script builds the service, the Frida

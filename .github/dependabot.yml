@@ -66,6 +66,13 @@ updates:
       # toolchain reaches 1.95.
       - dependency-name: "parking_lot"
         versions: [">= 0.13.0"]
+      # perfr-perf-data decodes a `perf record -z` stream with ruzstd's
+      # block decoder, which is private from 0.8 on; what is left public
+      # cannot hand out a stream that is never ended (the crate's Cargo.toml
+      # has the whole reason). A newer ruzstd is a rewrite of its zstd.rs,
+      # by hand. The 0.9 in the lock file is `object`'s own and moves with it.
+      - dependency-name: "ruzstd"
+        versions: [">= 0.8.0"]
 
   # The fuzz targets are a workspace of their own with no lock file in the
   # repository (the fuzz workflow copies the root's), so this speaks up only

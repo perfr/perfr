@@ -2747,7 +2747,7 @@ checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
  "flate2",
  "memchr",
- "ruzstd",
+ "ruzstd 0.9.1",
 ]
 
 [[package]]
@@ -2758,7 +2758,7 @@ checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
 dependencies = [
  "flate2",
  "memchr",
- "ruzstd",
+ "ruzstd 0.9.1",
 ]
 
 [[package]]
@@ -2924,6 +2924,7 @@ dependencies = [
  "perfr-live-server",
  "perfr-maps",
  "perfr-object",
+ "perfr-perf-data",
  "perfr-perf-records",
  "perfr-perf-ring",
  "perfr-pystack",
@@ -3069,6 +3070,7 @@ version = "0.1.1"
 dependencies = [
  "flate2",
  "perfr-live-event",
+ "perfr-perf-data",
  "serde",
  "serde_json",
 ]
@@ -3144,6 +3146,13 @@ dependencies = [
  "msvc-demangler",
  "object 0.41.0",
  "pdb",
+]
+
+[[package]]
+name = "perfr-perf-data"
+version = "0.1.0"
+dependencies = [
+ "ruzstd 0.7.3",
 ]
 
 [[package]]
@@ -3236,6 +3245,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "epaint_default_fonts",
+ "flate2",
  "js-sys",
  "log",
  "perfr-build-info",
@@ -3244,6 +3254,7 @@ dependencies = [
  "perfr-live-event",
  "perfr-live-protocol",
  "perfr-live-render",
+ "perfr-perf-data",
  "perfr-story",
  "rfd",
  "serde",
@@ -3944,6 +3955,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
 
 [[package]]
 name = "ruzstd"

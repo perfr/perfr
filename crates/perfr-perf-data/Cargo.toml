@@ -1,0 +1,35 @@
+# Copyright (c) 2026 The perfr Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+[package]
+name = "perfr-perf-data"
+version = "0.1.0"
+description = "Reads perf.data, the file `perf record` writes"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["zstd"]
+# Reads a recording made with `perf record -z`, whose records are a zstd
+# stream. Without it such a recording is refused with the reason.
+zstd = ["dep:ruzstd"]
+# The byte-by-byte writer the tests build their files with, for the crates
+# that test what they make of a perf.data.
+testing = []
+
+# One dependency, and an optional one: the zstd decoder, in pure Rust.
+#
+# 0.7 and no later: src/zstd.rs drives the block decoder itself, and ruzstd
+# made it private in 0.8. What 0.8 and 0.9 leave public is the frame
+# decoder, which holds a window of decoded bytes back until the frame ends.
+# `perf` never ends its frame, and the records in that window would come out
+# after the FINISHED_ROUND that follows them in the file, which is what the
+# time order is built on. .github/dependabot.yml is told the same.
+[dependencies]
+ruzstd = { version = "0.7.3", default-features = false, features = ["std"], optional = true }

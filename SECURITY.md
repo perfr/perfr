@@ -31,8 +31,9 @@ perfr attaches to processes, opens files from other people and runs a local
 web server, so these are in scope:
 
 - **Opening a file.** A crafted `.perfr.zip`, `.perfr.stream`, Chrome or
-  Perfetto trace, or a binary being symbolized that crashes the
-  service or the viewer, reads or writes memory it should not, or runs code.
+  Perfetto trace, Linux `perf.data`, or a binary being symbolized that
+  crashes the service or the viewer, reads or writes memory it should not,
+  or runs code.
 - **The local service.** A web page on another origin, or another account on
   the machine, reaching the HTTP API or the WebSocket. The service has no
   login; it decides by `Host` and `Origin` and, on Linux, by who the peer

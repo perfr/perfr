@@ -26,7 +26,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "puppeteer-core": "25.18.1",
+    "puppeteer-core": "25.19.0",
     "typescript": "7.0.2"
   }
 }

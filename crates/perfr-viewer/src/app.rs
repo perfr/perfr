@@ -7325,6 +7325,28 @@ impl PerfrLiveApp {
                         &mut self.clip_labels,
                     );
                 }
+                // What a track draws over its scopes: a graph's curve, a
+                // thread's log ticks, a selection made on a sample bar. For
+                // the tracks at rest that is now, before the lifted track:
+                // painted after it, as they once were, they showed through
+                // the track being moved over them.
+                if lifting {
+                    let at_rest = self.tracks.rest_layout();
+                    self.paint_lane_marks(ui, body, t0, t1, &at_rest, y_cull);
+                    paint_selection_bands(
+                        ui,
+                        body,
+                        self.t0,
+                        self.t1,
+                        &self.sample_sels,
+                        self.measure,
+                        false,
+                        &|tid| self.sample_bar_screen_band(body, tid),
+                        &|m| self.on_a_bar_at_rest(m),
+                    );
+                } else {
+                    self.paint_lane_marks(ui, body, t0, t1, self.tracks.layout(), y_cull);
+                }
                 if lifting {
                     {
                         let _headers = dev.scope(TID_UI, NAME_PAINT_HEADERS);
@@ -7356,34 +7378,16 @@ impl PerfrLiveApp {
                             &mut self.clip_labels,
                         );
                     }
+                    // And its own curve or ticks, last of what is its own.
+                    let lifted = self.tracks.drag_layout();
+                    self.paint_lane_marks(ui, body, t0, t1, &lifted, y_cull);
                 }
                 self.refresh_scope_stats(t0, t1, Some(y_cull));
-                paint_value_graphs(
-                    ui,
-                    body,
-                    t0,
-                    t1,
-                    self.tracks.layout(),
-                    &self.index,
-                    &self.intern,
-                    self.tracks.scale,
-                    Some(y_cull),
-                    self.hover_body_x,
-                    self.live_edge_ns,
-                );
+                // From here on, what crosses every track, the lifted one
+                // among them.
                 if let Some(x) = self.hover_body_x {
                     paint_cursor_line(ui, body, x);
                 }
-                crate::logs::paint_ticks(
-                    ui,
-                    body,
-                    t0,
-                    t1,
-                    &self.index,
-                    self.tracks.layout(),
-                    self.tracks.scale,
-                    Some(y_cull),
-                );
                 if let Some(ns) = self.log_ui.highlight_ns {
                     crate::logs::paint_highlight(ui, body, self.t0, self.t1, ns);
                 }
@@ -7395,7 +7399,7 @@ impl PerfrLiveApp {
                     self.live_edge_ns as f64,
                     false,
                 );
-                paint_selection_overlay(
+                paint_selection_bands(
                     ui,
                     body,
                     self.t0,
@@ -7404,6 +7408,9 @@ impl PerfrLiveApp {
                     self.measure,
                     true,
                     &|tid| self.sample_bar_screen_band(body, tid),
+                    // The bars at rest have theirs already, under the
+                    // lifted track.
+                    &|m| !(lifting && self.on_a_bar_at_rest(m)),
                 );
                 paint_flow_arrows(
                     ui,
@@ -9921,6 +9928,39 @@ impl PerfrLiveApp {
                 (top, top + lane_height(*k) * scale)
             })
         })
+    }
+
+    /// Whether a selection is drawn on the sample bar of a track that is
+    /// not being moved: the bar `sample_bar_screen_band` finds for it.
+    fn on_a_bar_at_rest(&self, m: &TimeMeasure) -> bool {
+        let Some(tid) = m.sample_tid else {
+            return false;
+        };
+        let lifted = self.tracks.dragging_track();
+        self.tracks
+            .layout()
+            .iter()
+            .find(|(k, _)| k.kind == kind::SAMPLE && k.tid == tid)
+            .is_some_and(|(k, _)| !lifted.is_some_and(|key| key.owns_lane(*k)))
+    }
+
+    /// What the lanes of `layout` draw over their scopes: the curve of a
+    /// graph and the ticks of a thread's log lines.
+    fn paint_lane_marks(&self, ui: &Ui, body: Rect, t0: u64, t1: u64, layout: &[(LaneKey, f32)], y_cull: YCull) {
+        paint_value_graphs(
+            ui,
+            body,
+            t0,
+            t1,
+            layout,
+            &self.index,
+            &self.intern,
+            self.tracks.scale,
+            Some(y_cull),
+            self.hover_body_x,
+            self.live_edge_ns,
+        );
+        crate::logs::paint_ticks(ui, body, t0, t1, &self.index, layout, self.tracks.scale, Some(y_cull));
     }
 
     /// The tid of the sample bar at body-local `y`, if that is what is there.
@@ -16268,10 +16308,28 @@ fn paint_selection_overlay(
     committed: &[TimeMeasure],
     active: Option<TimeMeasure>,
     draw_label: bool,
+    sample_band: &dyn Fn(u32) -> Option<(f32, f32)>,
+) {
+    paint_selection_bands(ui, rect, t0, t1, committed, active, draw_label, sample_band, &|_| true);
+}
+
+/// [`paint_selection_overlay`], for the selections `paints` says yes to.
+/// The look is decided by all of them, so the lanes can be given theirs in
+/// two calls: the selections on the sample bars of the tracks at rest go
+/// under a track being moved, and the others over it.
+fn paint_selection_bands(
+    ui: &Ui,
+    rect: Rect,
+    t0: f64,
+    t1: f64,
+    committed: &[TimeMeasure],
+    active: Option<TimeMeasure>,
+    draw_label: bool,
     // The on-screen top/bottom of a thread's sample bar, for a selection that
     // began on one: it is drawn confined to that bar (C++ perfr's
     // per-thread callstack selection), not as a full-height column.
     sample_band: &dyn Fn(u32) -> Option<(f32, f32)>,
+    paints: &dyn Fn(&TimeMeasure) -> bool,
 ) {
     if t1 <= t0 || !rect.is_positive() {
         return;
@@ -16313,7 +16371,7 @@ fn paint_selection_overlay(
     let lone_full = bands.len() == 1 && !band_y(&bands[0]).2;
     if lone_full {
         let (x0, x1) = edge_x(&bands[0]);
-        if (x1 - x0).abs() >= 0.5 {
+        if (x1 - x0).abs() >= 0.5 && paints(&bands[0]) {
             if x0 > rect.left() {
                 painter.rect_filled(
                     Rect::from_min_max(rect.min, Pos2::new(x0, rect.bottom())),
@@ -16336,7 +16394,7 @@ fn paint_selection_overlay(
             }
         }
     } else {
-        for m in &bands {
+        for m in bands.iter().filter(|m| paints(m)) {
             let (x0, x1) = edge_x(m);
             if (x1 - x0).abs() < 0.5 {
                 continue;

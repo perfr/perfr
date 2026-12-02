@@ -43,11 +43,11 @@ export interface InitOutput {
   readonly __wbindgen_export_7: WebAssembly.Table;
   readonly closure143_externref_shim: (a: number, b: number, c: any) => void;
   readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h51a3ecb6c243fe3a: (a: number, b: number) => void;
-  readonly closure791_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure797_externref_shim: (a: number, b: number, c: any) => void;
   readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__hcb886889117393e8_multivalue_shim: (a: number, b: number) => [number, number];
   readonly __externref_table_dealloc: (a: number) => void;
-  readonly closure1500_externref_shim: (a: number, b: number, c: any) => void;
-  readonly closure3208_externref_shim: (a: number, b: number, c: any, d: any) => void;
+  readonly closure1506_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure3214_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_thread_destroy: (a?: number, b?: number, c?: number) => void;
   readonly __wbindgen_start: (a: number) => void;
 }

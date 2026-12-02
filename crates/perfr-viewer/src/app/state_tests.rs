@@ -1324,6 +1324,163 @@ fn a_lifted_track_keeps_its_frame_bands_and_its_sample_bar() {
     assert_eq!(painted(&rects, 0, bar, lifted), 1);
 }
 
+/// Every shape a frame painted, in the order painted.
+fn shapes_in_order(out: &egui::FullOutput) -> Vec<&Shape> {
+    fn walk<'a>(shape: &'a Shape, into: &mut Vec<&'a Shape>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, into)),
+            other => into.push(other),
+        }
+    }
+    let mut into = Vec::new();
+    for clipped in &out.shapes {
+        walk(&clipped.shape, &mut into);
+    }
+    into
+}
+
+#[test]
+fn a_lifted_track_is_painted_over_what_the_tracks_at_rest_draw() {
+    // The grounds are told apart by colour, and the colours are the scheme's.
+    let _scheme = crate::theme::scheme_lock();
+    let log = |tid: u32, at: u64| LiveEvent { kind: kind::LOG, extra: 2, ..scope(100, tid, at, 0, 0) };
+    // A graph of the first thread, which lies between it and the second,
+    // and a log line each for the second thread and the third.
+    let mut page = three_thread_page_with(vec![
+        LiveEvent::from_value(2_500_000, 100, 101, 9, 1.0),
+        LiveEvent::from_value(4_000_000, 100, 101, 9, 3.0),
+        log(102, 3_000_000),
+        log(103, 3_500_000),
+    ]);
+    (page.app.t0, page.app.t1) = (2_000_000.0, 8_000_000.0);
+    page.frames(2);
+    // A graph's lane is told from its thread's other graphs by its name.
+    let graph_key = LaneKey { pid: 100, tid: 101, kind: kind::VALUE, depth: 9, extra: 0 };
+    let graph_row = format!("row:lane:100:101:{}", kind::VALUE);
+    let thread = crate::tracks::ThreadId { pid: 100, tid: 102 };
+
+    // Where in the frame's shapes a graph's curve is, and a log tick whose
+    // top is inside `rows`.
+    let curves = |shapes: &[&Shape]| -> Vec<usize> {
+        let curve = |s: &&Shape| matches!(s, Shape::Path(p) if p.stroke.width == VALUE_STROKE_PX);
+        shapes.iter().enumerate().filter(|(_, s)| curve(s)).map(|(i, _)| i).collect()
+    };
+    let ticks = |shapes: &[&Shape], rows: Rect| -> Vec<usize> {
+        let tick = |s: &&Shape| match s {
+            Shape::LineSegment { points, stroke } => {
+                stroke.width == 1.5 && points[0].x == points[1].x && points[0].y >= rows.top() && points[0].y < rows.bottom()
+            }
+            _ => false,
+        };
+        shapes.iter().enumerate().filter(|(_, s)| tick(s)).map(|(i, _)| i).collect()
+    };
+    // The last ground of colour `fill` painted with its top at `top`.
+    let ground_at = |shapes: &[&Shape], fill: Color32, top: f32| -> Option<usize> {
+        shapes.iter().rposition(|s| matches!(s, Shape::Rect(r) if r.fill == fill && (r.rect.top() - top).abs() < 0.5))
+    };
+
+    let out = page.frame(Vec::new());
+    let shapes = shapes_in_order(&out);
+    let graph = page.rect_of(&graph_row).expect("the graph's row");
+    let row = page.rect_of("row:thread:100:102").expect("the second thread's header");
+    let third = page.rect_of("row:thread:100:103").expect("the third thread's header");
+    assert_eq!(curves(&shapes).len(), 1, "one graph, one curve");
+    assert_eq!(ticks(&shapes, row).len(), 1, "the second thread's log line");
+    assert_eq!(ticks(&shapes, third).len(), 1, "the third thread's log line");
+    assert!((graph.bottom() - row.top()).abs() < 1.0, "the graph lies right above the second thread");
+
+    // The second thread, moved up over the graph.
+    let grab = Pos2::new(row.left() + 60.0, row.top() + 8.0);
+    let to = grab - Vec2::new(0.0, 12.0);
+    page.drag(grab, to);
+    let out = page.frame(vec![Event::PointerMoved(to)]);
+    assert!(page.app.tracks.is_dragging_thread(thread), "the thread is lifted");
+    let shapes = shapes_in_order(&out);
+    let lifted = page.rect_of("row:thread:100:102").expect("the lifted track");
+    let graph = page.rect_of(&graph_row).expect("the graph's row");
+    let third = page.rect_of("row:thread:100:103").expect("the third thread's header");
+    assert!(lifted.top() < graph.bottom() - 4.0 && lifted.bottom() > graph.bottom(), "it is over the graph");
+    let ground = ground_at(&shapes, row_process_wash(RowId::Thread(thread), true), lifted.top() + LIFT_NUDGE.y)
+        .expect("the lifted track's ground");
+    let curve = curves(&shapes);
+    assert_eq!(curve.len(), 1);
+    assert!(curve[0] < ground, "the graph at rest is painted over the track being moved");
+    let below = ticks(&shapes, third);
+    assert_eq!(below.len(), 1);
+    assert!(below[0] < ground, "a log tick at rest is painted over the track being moved");
+    let own = ticks(&shapes, lifted);
+    assert_eq!(own.len(), 1, "the lifted thread lost its log tick");
+    assert!(own[0] > ground, "the lifted thread's log tick is under its ground");
+    page.release(to);
+    page.frames(2);
+    assert!(!page.app.tracks.any_dragging());
+
+    // And a graph that is moved has its curve on its own ground.
+    let out = page.frame(Vec::new());
+    assert_eq!(curves(&shapes_in_order(&out)).len(), 1);
+    let graph = page.rect_of(&graph_row).expect("the graph's row");
+    let grab = Pos2::new(graph.left() + 60.0, graph.center().y);
+    let to = grab + Vec2::new(0.0, 12.0);
+    page.drag(grab, to);
+    let out = page.frame(vec![Event::PointerMoved(to)]);
+    assert!(page.app.tracks.is_dragging(crate::tracks::TrackKey::Value(graph_key)), "the graph is lifted");
+    let shapes = shapes_in_order(&out);
+    let lifted = page.rect_of(&graph_row).expect("the lifted graph");
+    let ground = ground_at(&shapes, row_process_wash(RowId::Lane(graph_key), true), lifted.top() + LIFT_NUDGE.y)
+        .expect("the lifted graph's ground");
+    let curve = curves(&shapes);
+    assert_eq!(curve.len(), 1, "the lifted graph is drawn once");
+    assert!(curve[0] > ground, "the lifted graph's curve is under its ground");
+}
+
+#[test]
+fn a_selection_on_a_sample_bar_at_rest_is_painted_under_a_lifted_track() {
+    let _scheme = crate::theme::scheme_lock();
+    let mut page = three_thread_page_with(vec![sample(100, 101, 3_000_000), sample(100, 102, 3_000_000)]);
+    (page.app.t0, page.app.t1) = (2_000_000.0, 8_000_000.0);
+    // Samples selected on the bar of the first thread and of the second,
+    // and a span of time selected for every thread.
+    let selected = |sample_tid: Option<u32>| TimeMeasure { start_ns: 3_000_000, stop_ns: 5_000_000, label_y: 0.0, sample_tid, from_rect: false };
+    page.app.sample_sels = vec![selected(Some(101)), selected(Some(102)), selected(None)];
+    page.frames(2);
+    let row = page.rect_of("row:thread:100:102").expect("the second thread's header");
+    let grab = Pos2::new(row.left() + 60.0, row.top() + 8.0);
+    let to = grab - Vec2::new(0.0, 12.0);
+    page.drag(grab, to);
+    let out = page.frame(vec![Event::PointerMoved(to)]);
+    let thread = crate::tracks::ThreadId { pid: 100, tid: 102 };
+    assert!(page.app.tracks.is_dragging_thread(thread), "the thread is lifted");
+
+    let rects = filled_rects(&out);
+    let lifted = page.rect_of("row:thread:100:102").expect("the lifted track");
+    let wash = row_process_wash(RowId::Thread(thread), true);
+    let ground = rects
+        .iter()
+        .rposition(|(r, fill)| *fill == wash && (r.top() - (lifted.top() + LIFT_NUDGE.y)).abs() < 0.5)
+        .expect("the lifted track's ground");
+    // Where the selection on the bar `label` names was painted.
+    let on_bar = |label: &str| -> Vec<usize> {
+        let bar = page.rect_of(label).expect("the thread's sample bar");
+        let on = |r: &Rect| (r.top() - bar.top()).abs() < 0.5 && (r.bottom() - bar.bottom()).abs() < 0.5;
+        rects.iter().enumerate().filter(|(_, (r, fill))| *fill == MEASURE_FILL && on(r)).map(|(i, _)| i).collect()
+    };
+    let at_rest = on_bar("sample_bar:100:101");
+    assert_eq!(at_rest.len(), 1, "the selection on a bar at rest is painted once");
+    assert!(at_rest[0] < ground, "it is painted over the track being moved");
+    let own = on_bar("sample_bar:100:102");
+    assert_eq!(own.len(), 1, "the lifted thread lost the selection on its bar");
+    assert!(own[0] > ground, "the lifted thread's selection is under its ground");
+    // The span of time crosses every track, the lifted one too.
+    let every: Vec<usize> = rects
+        .iter()
+        .enumerate()
+        .filter(|(_, (r, fill))| *fill == MEASURE_FILL && r.height() > lifted.height())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(every.len(), 1, "the selection of every thread is painted once");
+    assert!(every[0] > ground);
+}
+
 /// The three-thread page with a thread selected and a scope search on.
 fn page_with_a_selection_and_a_search() -> Page {
     let mut page = three_thread_page();

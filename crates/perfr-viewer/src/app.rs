@@ -1414,6 +1414,8 @@ pub struct PerfrLiveApp {
     hello_count: u64,
     /// The report panel is open by the user's hand, not just by a selection.
     report_open: bool,
+    /// Only the automatic reveal on capture end moves the timeline.
+    report_reveal_start: Option<f64>,
     /// The splitter was dragged to the right edge: the panel is hidden and
     /// a tab on the edge brings it back.
     report_collapsed: bool,
@@ -1728,6 +1730,10 @@ impl ReportTab {
             "compare" | "diff" => Some(ReportTab::Compare),
             _ => None,
         }
+    }
+
+    fn needs_service(self) -> bool {
+        matches!(self, Self::Modules | Self::Functions | Self::Code | Self::Compare)
     }
 
     fn label(self) -> &'static str {
@@ -2311,7 +2317,7 @@ impl PerfrLiveApp {
             column_rasters: 0,
             report_tab: crate::dev::query_report_tab_from_location()
                 .and_then(|v| ReportTab::from_query(&v))
-                .filter(|tab| host.service() || !matches!(tab, ReportTab::Functions | ReportTab::Code | ReportTab::Compare))
+                .filter(|tab| (host.service() && static_capture.is_none()) || !tab.needs_service())
                 .unwrap_or(ReportTab::Flat),
             tree: None,
             tree_expanded: std::collections::HashSet::new(),
@@ -2356,6 +2362,7 @@ impl PerfrLiveApp {
             import_started: false,
             hello_count: 0,
             report_open: false,
+            report_reveal_start: None,
             report_collapsed: false,
             report_w_override: None,
             report_w_last: 0.0,
@@ -4960,7 +4967,7 @@ impl PerfrLiveApp {
             egui::TextEdit::singleline(&mut self.search)
                 .id_salt("perfr_scope_search")
                 .desired_width(132.0)
-                .hint_text("scope")
+                .hint_text("Find scopes")
                 .font(FontId::monospace(11.5))
                 .background_color(theme::INPUT()),
         );
@@ -4987,7 +4994,7 @@ impl PerfrLiveApp {
             egui::TextEdit::singleline(&mut self.track_filter)
                 .id_salt("perfr_track_filter")
                 .desired_width(110.0)
-                .hint_text("tracks")
+                .hint_text("Filter tracks")
                 .font(FontId::monospace(11.5))
                 .background_color(theme::INPUT()),
         );
@@ -5075,7 +5082,7 @@ impl PerfrLiveApp {
             self.transport_share(ui);
         }
         // Hooks are set up for a capture the service will take.
-        if self.host.service() {
+        if self.has_service() {
             let presets = ui.button("Instrumentation presets…");
             note_ui_rect("Presets", presets.rect);
             if presets.clicked() { self.presets.open = true; ui.close(); }
@@ -5431,6 +5438,11 @@ impl PerfrLiveApp {
                 self.set_fullscreen(end.ctx(), !self.fullscreen);
             }
             self.transport_more(&mut end);
+            if row.width() >= 1024.0 {
+                let report = pill(&mut end, "Report", self.report_open && !self.report_collapsed)
+                    .on_hover_text("Toggle report (R)");
+                if report.clicked() { self.toggle_report(); }
+            }
             self.paint_capture_timer(&mut end);
             let end_rect = end.min_rect();
             ui.advance_cursor_after_rect(end_rect);
@@ -6090,13 +6102,20 @@ impl PerfrLiveApp {
         let filter_id = egui::Id::new(("perfr_process_filter", id));
         let list_id = egui::Id::new(("perfr_process_scroll", id));
         let width = if id == "perfr_processes_strip" { 210.0 } else { ui.available_width().min(360.0) };
+        let start = id == "start_process";
+        let primary = start && self.selected_pid.is_none();
+        let text = RichText::new(selected_text).size(if start { 13.0 } else { 12.0 })
+            .color(if primary { theme::CANVAS() } else { theme::TEXT() });
         let button = ui.add_sized(
-            Vec2::new(width, 22.0),
-            egui::Button::new(RichText::new(selected_text).size(12.0).color(theme::TEXT()))
+            Vec2::new(width, if start { 34.0 } else { 22.0 }),
+            egui::Button::new(text)
                 .wrap_mode(egui::TextWrapMode::Truncate)
-                .fill(theme::INPUT()),
+                .fill(if primary { theme::ACCENT() } else { theme::INPUT() }),
         );
-        note_ui_rect("Process", button.rect);
+        if primary {
+            paint_sort_arrow(ui, button.rect.right_center() - Vec2::new(16.0, 0.0), true);
+        }
+        note_ui_rect(if start { "start:process" } else { "Process" }, button.rect);
         let shortcut = ui.input_mut(|i| i.consume_key(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::P));
         let mut hint = String::from(
@@ -6563,7 +6582,7 @@ impl PerfrLiveApp {
                         Align2::LEFT_CENTER,
                         *h,
                         FontId::new(font - 0.5, FontFamily::Proportional),
-                        if active { theme::TEXT() } else { theme::MUTED() },
+                        if active { theme::ACCENT() } else { theme::TEXT() },
                     )
                     .width();
                 if active {
@@ -6791,7 +6810,7 @@ impl PerfrLiveApp {
     fn chrome(&mut self, ui: &mut Ui) {
         // The viewer's own page has no process to pick, no ring to size and
         // no service to wait for: those parts are the client's.
-        let service = self.host.service();
+        let service = self.has_service();
         if service {
             section(ui, "PROCESS");
             self.paint_process_picker(ui, "perfr_processes_side");
@@ -6940,6 +6959,46 @@ impl PerfrLiveApp {
         );
     }
 
+    fn capture_start_view(&mut self, ui: &mut Ui) {
+        let bounds = ui.available_rect_before_wrap();
+        if bounds.width() < 220.0 || bounds.height() < 170.0 { return; }
+        let service = self.has_service();
+        let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
+        let width = (bounds.width() - 32.0).min(340.0);
+        let size = Vec2::new(width, if service { 202.0 } else { 104.0 });
+        let area = Rect::from_center_size(bounds.center(), size);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.vertical_centered(|ui| {
+                let title = if dropping { "Drop to open" }
+                    else if service { "Start a capture" } else { "No capture" };
+                ui.label(RichText::new(title).size(21.0).family(fonts::medium()).color(theme::TEXT()));
+                ui.add_space(12.0);
+                if service {
+                    self.paint_process_picker(ui, "start_process");
+                    ui.add_space(5.0);
+                    let (label, text, fill) = if self.selected_pid.is_some() {
+                        ("Start recording", theme::CANVAS(), theme::ACCENT())
+                    } else {
+                        ("Record without a target", theme::TEXT(), theme::TRACK())
+                    };
+                    let record = ui.add_sized([width, 32.0], egui::Button::new(
+                        RichText::new(label).family(fonts::medium()).color(text)
+                    ).fill(fill));
+                    note_ui_rect("start:record", record.rect);
+                    if record.clicked() { self.start_record(); }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+                let open = ui.add_sized([width, 30.0], egui::Button::new("Open capture or trace…").fill(theme::TRACK()));
+                note_ui_rect("start:open", open.rect);
+                if open.clicked() { self.open_file_dialog(); }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Or drop a perfr, Chrome or Perfetto file here").size(12.0).color(theme::TEXT()));
+            });
+        });
+    }
+
     fn timeline(&mut self, ui: &mut Ui, dt: f32, dev: &DevFrame) {
         self.tracks.scale = if self.compact { 0.72 } else { 1.0 };
         self.refresh_search();
@@ -7006,6 +7065,19 @@ impl PerfrLiveApp {
             self.story_drive();
         }
 
+        if !self.in_self_pane && self.index.event_count() == 0
+            && self.service_timeline.as_ref().is_none_or(|t| t.instances.is_empty())
+            && self.service_frame.as_ref().is_none_or(|f| f.lanes == 0)
+            && self.trace_load.is_none() && !self.held_stream.is_loading()
+            && !self.recording && !self.status.capturing && !self.status.demo
+            && self.static_capture.is_none() && !self.story.visible()
+        {
+            self.capture_start_view(ui);
+            let bounds = ui.max_rect();
+            self.handle_keys(ui.ctx(), bounds, bounds, bounds.height(), dt);
+            return;
+        }
+
         let timebar_h = 26.0;
         let (time_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), timebar_h), Sense::hover());
@@ -7013,6 +7085,23 @@ impl PerfrLiveApp {
         let header_cut = time_rect.with_max_x(time_rect.left() + header_w);
         let ruler = time_rect.with_min_x(time_rect.left() + header_w);
         ui.painter().rect_filled(header_cut, 0.0, self.rail_color());
+        if header_w >= 160.0 && self.tracks.hidden_count() == 0 {
+            let fit = Rect::from_center_size(header_cut.right_center() - Vec2::new(25.0, 0.0), Vec2::new(38.0, 19.0));
+            let hit = ui.interact(fit, ui.id().with("fit_capture"), Sense::click());
+            ui.painter().rect_filled(fit, 4.0, if hit.hovered() { theme::REPORT_ROW_HOVER() } else { theme::TRACK() });
+            ui.painter().text(fit.center(), Align2::CENTER_CENTER, "Fit", FontId::new(11.5, fonts::medium()), theme::TEXT());
+            let span = format_ns(self.t1 - self.t0);
+            ui.painter_at(header_cut.with_max_x(fit.left() - 2.0)).text(
+                header_cut.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER,
+                format!("View  {span}"), FontId::monospace(11.0), theme::ACCENT(),
+            );
+            if !self.in_self_pane { note_ui_rect("Fit", fit); }
+            if hit.on_hover_text("Fit the entire capture (Home)").clicked() {
+                self.story.release_camera();
+                self.fit_to_content();
+                self.needs_repaint = true;
+            }
+        }
         if self.tracks.hidden_count() > 0 {
             let all = Rect::from_center_size(
                 Pos2::new(header_cut.right() - 28.0, header_cut.center().y),
@@ -7864,11 +7953,12 @@ impl PerfrLiveApp {
                     // Not a process: its pid is a reserved number that
                     // would only read as noise.
                     name
-                } else if tight {
-                    format!("{pid}  {name}")
                 } else {
-                    format!("process  {pid}  {name}")
+                    format!("{name}  ·  {pid}")
                 };
+                if self.tracks.order_hints.target == Some(pid) {
+                    ui.painter().rect_filled(r.with_max_x(r.left() + 3.0), 0.0, theme::ACCENT());
+                }
                 let hidden_n = self.tracks.hidden_in_process(pid);
                 let hidden_chip = (hidden_n > 0 && !tight).then(|| {
                     Rect::from_center_size(
@@ -7886,13 +7976,16 @@ impl PerfrLiveApp {
                 );
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     proc_label,
-                    FontId::new(11.0, fonts::medium()),
+                    FontId::new(12.0, fonts::medium()),
                     theme::TEXT(),
                 );
                 job.wrap.max_width = label_rect.width();
                 job.wrap.max_rows = 1;
                 job.wrap.break_anywhere = true;
                 let galley = ui.fonts(|f| f.layout_job(job));
+                if galley.elided {
+                    p_resp.on_hover_text(galley.text());
+                }
                 let label_pos = Pos2::new(label_left, r.center().y - galley.size().y * 0.5);
                 ui.painter_at(label_rect).galley(label_pos, galley, theme::TEXT());
                 // The order of the rail is remembered for the target, and
@@ -10053,7 +10146,6 @@ impl PerfrLiveApp {
         if self.measure_dragging && now - self.last_report_request_s < REPORT_DRAG_THROTTLE_S {
             return;
         }
-        self.last_report_request_s = now;
         if !ranges.is_empty() {
             self.scope_report = None;
             if !self.report_open { self.open_right_tab(ReportTab::Flat); }
@@ -10070,6 +10162,7 @@ impl PerfrLiveApp {
     /// before you have selected anything, the answer you want is about
     /// everything you just recorded.
     fn request_reports(&mut self) {
+        self.last_report_request_s = self.now_s;
         #[cfg(test)]
         {
             self.report_requests += 1;
@@ -10233,6 +10326,9 @@ impl PerfrLiveApp {
     /// The sampling report for the current selection: self and inclusive
     /// percentages per function, hottest first, the pair perfr shows.
     fn sampling_panel(&mut self, ctx: &Context) {
+        if !self.report_open || self.report_collapsed {
+            self.report_reveal_start = None;
+        }
         if !self.report_open { return; }
         let report = self.sampling.clone();
         // A vertical panel to the right of the capture, where C++ perfr docks
@@ -10262,9 +10358,22 @@ impl PerfrLiveApp {
         // panel then kept whatever width egui remembered whenever the
         // splitter asked for a wider one -- narrowing worked, widening
         // never did.
+        // Lay out the report once at its target width. Reveal a clipped
+        // portion so tabs and columns never wrap through intermediate sizes.
+        let mut visible = width;
+        if let Some(start) = self.report_reveal_start {
+            let t = ((self.now_s - start) / 0.18).clamp(0.0, 1.0) as f32;
+            if t < 1.0 && !ctx.input(|i| i.pointer.any_pressed()) {
+                visible = width * (1.0 - (1.0 - t).powi(3));
+                ctx.request_repaint();
+                if visible < 25.0 { return; }
+            } else {
+                self.report_reveal_start = None;
+            }
+        }
         let panel = egui::SidePanel::right("perfr_sampling_report")
             .resizable(false)
-            .exact_width(width);
+            .exact_width(visible);
         let inner = panel
             .frame(
                 Frame::new()
@@ -10273,55 +10382,64 @@ impl PerfrLiveApp {
                     .stroke(Stroke::NONE),
             )
             .show(ctx, |ui| {
+                let content = ui.max_rect().with_max_x(ui.max_rect().right() + width - visible);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                let ui = &mut child;
                 // Grid stripes match the manually painted Flat, Functions and Code rows.
                 ui.visuals_mut().faint_bg_color = theme::REPORT_ROW_ALT();
-                let samples = report.as_ref().map(|r| r.samples).unwrap_or(0);
-                // Wrapped, not a single row: the panel is narrow and the tabs
-                // and the selection text must not run off its right edge.
-                ui.horizontal_wrapped(|ui| {
-                    let title = match (&report, self.report_tab) {
-                        (_, ReportTab::Inspector) => "Inspector".into(),
-                        (_, ReportTab::Selection) => "Rectangle selection".into(),
-                        (_, ReportTab::Compare) => "Compare with another capture".into(),
-                        (_, ReportTab::Live) => self.live_title(),
-                        (Some(_), _) => format!("Sampling report — {samples} samples"),
-                        // The tree tabs have their own sample count even
-                        // before (or without) a flat report.
-                        (None, ReportTab::Flame | ReportTab::TopDown | ReportTab::BottomUp)
-                            if self.tree.is_some() =>
-                        {
-                            format!("Call tree — {} samples", self.tree.as_ref().map(|t| t.samples).unwrap_or(0))
+                let tab_samples = match self.report_tab {
+                    ReportTab::Flat => report.as_ref().map(|r| r.samples),
+                    _ => self.tree.as_ref().map(|tree| tree.samples),
+                };
+                let title = match self.report_tab {
+                    ReportTab::Inspector => "Inspector".into(),
+                    ReportTab::Selection => "Rectangle selection".into(),
+                    ReportTab::Compare => "Compare captures".into(),
+                    ReportTab::Live => self.live_title(),
+                    ReportTab::Modules => "Modules".into(),
+                    ReportTab::Functions => "Functions".into(),
+                    ReportTab::Code => "Code".into(),
+                    _ => "Sampling report".into(),
+                };
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close = icon_pill(ui, "×", "Close report (R)");
+                        note_ui_rect("Close report", close.rect);
+                        if close.clicked() { self.toggle_report(); }
+                        // Copy the report: the drag-selected rows, or all of them.
+                        // Ctrl+C does the same; this is the discoverable handle.
+                        let ready = !self.report_tab.reads_samples() || tab_samples.is_some_and(|n| n > 0);
+                        if ready && self.report_tab_is_table() && !self.report_view.is_empty() {
+                            let n = self.report_view.copy_count(&self.report_selection);
+                            let label = if self.report_selection.is_empty() { "Copy".to_string() } else { format!("Copy {n}") };
+                            let resp = ui.button(label).on_hover_text("Copy the selected rows, or all — also Ctrl+C");
+                            note_ui_rect("report:copy", resp.rect);
+                            if resp.clicked() {
+                                let ctx = ui.ctx().clone();
+                                self.copy_report(&ctx);
+                            }
                         }
-                        // No service report (yet, or at all): the viewer can
-                        // still say what the selection holds.
-                        (None, _) => format!(
-                            "{} samples selected — no report from the service",
-                            self.local_sample_count
-                        ),
-                    };
-                    ui.label(RichText::new(title).color(theme::TEXT()).size(12.0));
-                    let desc = if matches!(self.report_tab, ReportTab::Inspector | ReportTab::Selection | ReportTab::Compare) { String::new() }
-                    else if self.report_tab == ReportTab::Live {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(title).family(fonts::medium())
+                                .size(15.0).color(theme::TEXT())).truncate());
+                        });
+                    });
+                });
+                if self.report_tab.reads_samples() || self.report_tab == ReportTab::Live {
+                    let desc = if self.report_tab == ReportTab::Live {
                         describe_selection(&self.sampling_ranges)
                     } else {
-                        self.describe_selection_named()
-                    };
-                    ui.label(RichText::new(desc).color(theme::MUTED()).size(11.0));
-                    // Copy the report: the drag-selected rows, or all of them.
-                    // Ctrl+C does the same; this is the discoverable handle.
-                    if self.report_tab_is_table() && !self.report_view.is_empty() {
-                        let n = self.report_view.copy_count(&self.report_selection);
-                        let label = if self.report_selection.is_empty() { "Copy".to_string() } else { format!("Copy {n}") };
-                        let resp = ui.small_button(label).on_hover_text("Copy the selected rows, or all — also Ctrl+C");
-                        note_ui_rect("report:copy", resp.rect);
-                        if resp.clicked() {
-                            let ctx = ui.ctx().clone();
-                            self.copy_report(&ctx);
+                        let selection = self.describe_selection_named();
+                        match report.as_ref().map(|r| r.samples).or_else(|| self.tree.as_ref().map(|t| t.samples)) {
+                            Some(count) => format!("{} samples  ·  {selection}", fmt_int(count)),
+                            None if self.local_sample_count > 0 => format!("{} samples selected", fmt_int(self.local_sample_count as u64)),
+                            None => selection,
                         }
-                    }
-                });
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
+                    };
+                    ui.add(egui::Label::new(RichText::new(desc).size(12.0).color(theme::ACCENT())).truncate());
+                }
+                ui.add_space(5.0);
+                ui.vertical(|ui| {
                     const TABS: [ReportTab; 11] = [
                         ReportTab::Live,
                         ReportTab::Flat,
@@ -10335,19 +10453,12 @@ impl PerfrLiveApp {
                         ReportTab::Selection,
                         ReportTab::Compare,
                     ];
-                    // Functions lists what the service indexed, to hook from,
-                    // and Code shows the source and disassembly it serves.
                     let tabs: Vec<ReportTab> = TABS
                         .iter()
                         .copied()
-                        .filter(|t| {
-                            self.host.service() || !matches!(t, ReportTab::Functions | ReportTab::Code | ReportTab::Compare)
-                        })
+                        .filter(|t| self.has_service() || !t.needs_service())
                         .collect();
-                    let labels: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
-                    let current = tabs.iter().position(|t| *t == self.report_tab).unwrap_or(0);
-                    if let Some(i) = tab_strip(ui, &labels, current) {
-                        let tab = tabs[i];
+                    if let Some(tab) = report_tabs(ui, &tabs, self.report_tab) {
                         if self.report_tab != tab {
                             let was_tree_mode = self.report_tab.mode();
                             self.report_tab = tab;
@@ -10373,6 +10484,30 @@ impl PerfrLiveApp {
                         }
                     }
                 });
+                if self.report_tab.reads_samples() && tab_samples.is_none() && self.has_service() && !self.capture_is_local() {
+                    ui.add_space(16.0);
+                    if self.last_report_request_s > 0.0 && self.now_s - self.last_report_request_s < 3.0 {
+                        ui.label("Preparing sampling report…");
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
+                    } else if ui.button("Request sampling report").clicked() {
+                        self.request_reports();
+                    }
+                    return;
+                }
+                if self.report_tab.reads_samples() && tab_samples == Some(0) {
+                    ui.add_space(16.0);
+                    let whole = self.sampling_ranges.is_empty() && self.scope_report.is_none();
+                    let message = if whole { "No CPU samples in this capture" } else { "No CPU samples in this selection" };
+                    ui.label(RichText::new(message).family(fonts::medium()).size(13.0).color(theme::TEXT()));
+                    if !whole && ui.button("Show whole capture").clicked() {
+                        self.scope_report = None;
+                        self.show_whole_capture_report();
+                    }
+                    if ui.button("View live statistics").clicked() {
+                        self.report_tab = ReportTab::Live;
+                    }
+                    return;
+                }
                 if !matches!(self.report_tab, ReportTab::Inspector | ReportTab::Selection) {
                     // The filter on a line of its own, the panel's full
                     // width. On these tabs it is the control used most, and
@@ -10382,7 +10517,7 @@ impl PerfrLiveApp {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         let clear_w = if self.report_filter.is_empty() { 0.0 } else { 32.0 + ui.spacing().item_spacing.x };
-                        let hint = if self.report_tab == ReportTab::Modules { "filter modules" } else { "filter functions" };
+                        let hint = if self.report_tab == ReportTab::Modules { "Filter modules" } else { "Filter functions" };
                         let filter = ui.add(
                             egui::TextEdit::singleline(&mut self.report_filter)
                                 .id_salt("perfr_report_filter")
@@ -10481,7 +10616,7 @@ impl PerfrLiveApp {
                     self.compare_panel(ui);
                     return;
                 }
-                if self.report_tab == ReportTab::Code && self.host.service() {
+                if self.report_tab == ReportTab::Code && self.has_service() {
                     self.code_toolbar(ui);
                 }
                 // The Live tab owns its own layout: the histogram is pinned to
@@ -10503,7 +10638,7 @@ impl PerfrLiveApp {
                                 ReportTab::Modules => self.module_rows(ui),
                                 ReportTab::Live | ReportTab::Inspector | ReportTab::Selection | ReportTab::Compare => {}
                                 ReportTab::Flame => self.flame_rows(ui),
-                                ReportTab::Functions | ReportTab::Code if !self.host.service() => {}
+                                ReportTab::Functions | ReportTab::Code if !self.has_service() => {}
                                 ReportTab::Functions => self.function_rows(ui),
                                 ReportTab::Code => self.code_rows(ui),
                             }
@@ -10530,6 +10665,10 @@ impl PerfrLiveApp {
                     }
                 }
             });
+        if self.report_reveal_start.is_some() {
+            // A narrow intermediate frame must never trigger edge collapse.
+            return;
+        }
         self.paint_report_splitter(ctx, inner.response.rect, screen_w);
         self.after_report_panel(ctx, inner.response.rect);
     }
@@ -10600,10 +10739,6 @@ impl PerfrLiveApp {
     fn after_report_panel(&mut self, ctx: &Context, rect: Rect) {
         let w = rect.width();
         self.report_w_last = w;
-        // egui will not shrink the panel under its content's minimum (the
-        // wrapped tab row, about 90 px), so "all the way right" ends there
-        // with the splitter still held. Collapse once the button is up at
-        // that width, or at once when the pointer is past the right edge.
         // The screen edge is read before the input lock: egui's context is
         // one lock, and taking it again inside the closure is a deadlock
         // that WASM (which cannot park a thread) turns into a panic.
@@ -10744,8 +10879,13 @@ impl PerfrLiveApp {
         let col_gap = self.ui_tweaks.report_col_gap;
         let row_h = font + self.ui_tweaks.report_row_gap + 6.0;
         let avail_w = ui.available_width().max(300.0);
-        let widths = [22.0f32, bar_w, bar_w, 0.0, 150.0]; // hooked, self, incl, function (rest), module
-        let name_w = (avail_w - widths[0] - widths[1] - widths[2] - widths[4] - 4.0 * col_gap).max(120.0);
+        let hook_w = if self.has_service() { 52.0 } else { 0.0 };
+        let module_w = if report.rows.iter().any(|row| !row.module.is_empty()) {
+            (avail_w * 0.2).clamp(84.0, 150.0)
+        } else { 0.0 };
+        let widths = [hook_w, bar_w, bar_w, 0.0, module_w];
+        let gaps = 2 + usize::from(hook_w > 0.0) + usize::from(module_w > 0.0);
+        let name_w = (avail_w - hook_w - 2.0 * bar_w - module_w - gaps as f32 * col_gap).max(120.0);
         let all_selected_hooked = self.selection_all_hooked();
         let mut actions: Vec<(HookAction, u64, String, String)> = Vec::new();
         let mut sort_click: Option<u8> = None;
@@ -10754,7 +10894,7 @@ impl PerfrLiveApp {
             // Match the manually positioned row columns: add_space supplies the gap.
             ui.spacing_mut().item_spacing.x = 0.0;
             for (i, (h, w)) in [
-                (if self.host.service() { "hooked" } else { "" }, widths[0]),
+                (if self.has_service() { "hooked" } else { "" }, widths[0]),
                 ("self", widths[1]),
                 ("incl", widths[2]),
                 ("function", name_w),
@@ -10763,6 +10903,7 @@ impl PerfrLiveApp {
             .iter()
             .enumerate()
             {
+                if *w == 0.0 { continue; }
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(*w, row_h), Sense::click());
                 let active = flat_sort.0 == i as u8;
                 let text_w = ui
@@ -10772,7 +10913,7 @@ impl PerfrLiveApp {
                         Align2::LEFT_CENTER,
                         *h,
                         FontId::new(font - 0.5, FontFamily::Proportional),
-                        if active { theme::TEXT() } else { theme::MUTED() },
+                        if active { theme::ACCENT() } else { theme::TEXT() },
                     )
                     .width();
                 if active {
@@ -10782,7 +10923,7 @@ impl PerfrLiveApp {
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     sort_click = Some(i as u8);
                 }
-                ui.add_space(col_gap);
+                if i < 3 || (i == 3 && module_w > 0.0) { ui.add_space(col_gap); }
             }
         });
         let clip = ui.clip_rect();
@@ -10801,7 +10942,9 @@ impl PerfrLiveApp {
             let hooked = hooked_ids.contains(&row.function_id) && row.function_id != 0;
             let selected = self.report_selection.contains(&row.function_id) && row.function_id != 0;
             let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
-            if (first + n) % 2 == 1 {
+            if ui.rect_contains_pointer(row_rect) {
+                ui.painter().rect_filled(row_rect, 2.0, theme::REPORT_ROW_HOVER());
+            } else if (first + n) % 2 == 1 {
                 ui.painter().rect_filled(row_rect, 0.0, theme::REPORT_ROW_ALT());
             }
             if selected {
@@ -10811,7 +10954,7 @@ impl PerfrLiveApp {
             // hooked: a painted box, like the Functions view; rows with no
             // function id (no file offset) show none.
             let check_rect = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(widths[0], row_h));
-            if self.host.service() && row.function_id != 0 {
+            if self.has_service() && row.function_id != 0 {
                 let check = ui.interact(check_rect, ui.id().with(("rephook", first + n)), Sense::click());
                 paint_hook_box(ui, check_rect, hooked);
                 if check.clicked() {
@@ -10823,8 +10966,10 @@ impl PerfrLiveApp {
                     ));
                 }
             }
-            note_ui_rect(&format!("hook:{}", row.name), check_rect);
-            x += widths[0] + col_gap;
+            if hook_w > 0.0 {
+                note_ui_rect(&format!("hook:{}", row.name), check_rect);
+                x += hook_w + col_gap;
+            }
             // self and inclusive, as bars with the number on them
             for (pct, strong, w) in [(row.self_percent, true, widths[1]), (row.inclusive_percent, false, widths[2])] {
                 let bar = Rect::from_min_size(Pos2::new(x, row_rect.center().y - 7.0), Vec2::new(w, 14.0));
@@ -10865,7 +11010,7 @@ impl PerfrLiveApp {
             }
             note_ui_rect(&format!("report:{}", row.name), name_rect);
             if let Some(action) = hook_menu(
-                self.host.service(),
+                self.has_service(),
                 &label, row.function_id,
                 if selected { all_selected_hooked } else { hooked },
                 if selected { self.report_selection.len() } else { 1 },
@@ -10873,8 +11018,10 @@ impl PerfrLiveApp {
                 actions.push((action, row.function_id, row.name.clone(), row.module.clone()));
             }
             x += name_w + col_gap;
-            // module
-            let module_rect = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(widths[4], row_h));
+            if module_w == 0.0 { continue; }
+            let module_rect = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(module_w, row_h));
+            ui.interact(module_rect, ui.id().with(("repmodule", first + n)), Sense::hover())
+                .on_hover_text(&row.module);
             ui.painter().text(
                 module_rect.left_center(),
                 Align2::LEFT_CENTER,
@@ -11274,7 +11421,10 @@ impl PerfrLiveApp {
     /// The batch-hook controls a report shows once a drag has selected rows.
     fn selection_hook_controls(&mut self, ui: &mut Ui) {
         let n = self.report_selection.len();
-        if n == 0 || !self.host.service() {
+        if n == 0 { return; }
+        if !self.has_service() {
+            ui.label(format!("{n} selected"));
+            if ui.small_button("Clear").clicked() { self.report_selection.clear(); }
             return;
         }
         let label = if self.selection_all_hooked() { format!("Unhook {n}") } else { format!("Hook {n}") };
@@ -11686,7 +11836,7 @@ impl PerfrLiveApp {
     /// The line above a report that says what is hooked and what to do
     /// about it: hooks arm on the next Record, not on the capture in view.
     fn hooked_hint(&self, ui: &mut Ui) {
-        if !self.host.service() {
+        if !self.has_service() {
             return;
         }
         // Always one line, so hooking a row does not shift the rows under
@@ -11789,13 +11939,14 @@ impl PerfrLiveApp {
         // name, module) in the order drawn. A local so the closure need not
         // borrow self; `report_view` is built from it after the grid.
         let mut view_rows: Vec<(u64, usize, f64, u64, f64, String, String)> = Vec::new();
-        egui::Grid::new("perfr_call_tree_rows")
-            .num_columns(6)
+        let service = self.has_service();
+        egui::Grid::new(("perfr_call_tree_rows", service))
+            .num_columns(if service { 6 } else { 5 })
             .spacing([self.ui_tweaks.report_col_gap, self.ui_tweaks.report_row_gap])
             .striped(true)
             .show(ui, |ui| {
-                let hook = if self.host.service() { "hook" } else { "" };
-                for (col, h) in [hook, "inclusive", "self", "of parent", "function", "module"].iter().enumerate() {
+                for (col, h) in ["hook", "inclusive", "self", "of parent", "function", "module"].iter().enumerate() {
+                    if col == 0 && !service { continue; }
                     sort_header(ui, h, col as u8, &mut self.tree_sort, col < 4, self.ui_tweaks.report_font);
                 }
                 ui.end_row();
@@ -11823,21 +11974,26 @@ impl PerfrLiveApp {
                     let selected = self.report_selection.contains(&node.function_id);
                     // Hook checkbox (first column), like the flat report; a
                     // click toggles this one, a drag selects a range to batch.
-                    let (crect, cresp) = ui.allocate_exact_size(
-                        Vec2::new(16.0, self.ui_tweaks.report_font + 4.0),
-                        egui::Sense::click(),
-                    );
-                    if self.host.service() && !is_thread && node.function_id != 0 {
-                        note_ui_rect(&format!("hook:{}", node.name), crect);
-                        paint_hook_box(ui, crect, hooked);
-                        if cresp.clicked() {
-                            tree_actions.push((
-                                if hooked { HookAction::Unhook } else { HookAction::Hook },
-                                node.function_id,
-                                node.name.clone(),
-                                node.module.clone(),
-                            ));
+                    let mut crect = ui.cursor();
+                    if service {
+                        let (rect, cresp) = ui.allocate_exact_size(
+                            Vec2::new(16.0, self.ui_tweaks.report_font + 4.0), Sense::click(),
+                        );
+                        crect = rect;
+                        if !is_thread && node.function_id != 0 {
+                            note_ui_rect(&format!("hook:{}", node.name), crect);
+                            paint_hook_box(ui, crect, hooked);
+                            if cresp.clicked() {
+                                tree_actions.push((
+                                    if hooked { HookAction::Unhook } else { HookAction::Hook },
+                                    node.function_id,
+                                    node.name.clone(),
+                                    node.module.clone(),
+                                ));
+                            }
                         }
+                    } else {
+                        crect.set_height(self.ui_tweaks.report_font + 4.0);
                     }
                     geom.push((if is_thread { 0 } else { node.function_id }, crect));
                     view_rows.push((
@@ -11902,7 +12058,7 @@ impl PerfrLiveApp {
                         toggle |= expandable && name_click_toggles(label.clicked(), ctrl);
                         if !is_thread {
                             note_ui_rect(&format!("tree:{}", node.name), label.rect);
-                            if let Some(action) = hook_menu(self.host.service(), &label, node.function_id, if selected { all_selected_hooked } else { hooked }, if selected { self.report_selection.len() } else { 1 }) {
+                            if let Some(action) = hook_menu(self.has_service(), &label, node.function_id, if selected { all_selected_hooked } else { hooked }, if selected { self.report_selection.len() } else { 1 }) {
                                 tree_actions.push((action, node.function_id, node.name.clone(), node.module.clone()));
                             }
                         }
@@ -12191,7 +12347,7 @@ impl PerfrLiveApp {
                     .spacing([self.ui_tweaks.report_col_gap, self.ui_tweaks.report_row_gap])
                     .striped(true)
                     .show(ui, |ui| {
-                        sort_header(ui, if self.host.service() { "hook" } else { "" }, 9, &mut self.live_sort, true, font);
+                        sort_header(ui, if self.has_service() { "hook" } else { "" }, 9, &mut self.live_sort, true, font);
                         for (col, h) in ["type", "function", "count", "total", "avg", "min", "max", "std dev", "module"].iter().enumerate() {
                             sort_header(ui, h, col as u8, &mut self.live_sort, (2..=7).contains(&col), font);
                         }
@@ -12298,7 +12454,7 @@ impl PerfrLiveApp {
                             let selected = fid != 0 && self.report_selection.contains(&fid);
                             let (rect, response) = ui.allocate_exact_size(Vec2::new(16.0, font + 4.0), Sense::click());
                             selection_rows.push((fid, rect));
-                            if let Some(f) = function.filter(|_| self.host.service()) {
+                            if let Some(f) = function.filter(|_| self.has_service()) {
                                 paint_hook_box(ui, rect, hooked);
                                 note_ui_rect(&format!("hook:{name}"), rect);
                                 if response.clicked() {
@@ -12325,7 +12481,7 @@ impl PerfrLiveApp {
                             note_ui_rect(&format!("live:{name}"), label.rect);
                             note_ui_rect(&format!("live-type:{}:{name}", r.type_label()), label.rect);
                             if let Some(f) = function {
-                                if let Some(action) = hook_menu(self.host.service(), &label, fid,
+                                if let Some(action) = hook_menu(self.has_service(), &label, fid,
                                     if selected { all_selected_hooked } else { hooked },
                                     if selected { self.report_selection.len() } else { 1 }) {
                                     actions.push((action, f.clone()));
@@ -12546,7 +12702,7 @@ impl PerfrLiveApp {
         }
         if let Some((function_id, name, module)) = self.flame_menu.clone() {
             let hooked = self.is_hooked(function_id);
-            if let Some(action) = hook_menu(self.host.service(), &resp, function_id, hooked, 1) {
+            if let Some(action) = hook_menu(self.has_service(), &resp, function_id, hooked, 1) {
                 self.apply_hook_action(action, function_id, &name, &module);
                 self.flame_menu = None;
             }
@@ -12608,7 +12764,7 @@ impl PerfrLiveApp {
                     ui.add_space(4.0);
                     // Hooking is for the next capture, which only a page with
                     // a service takes.
-                    if !self.host.service() {
+                    if !self.has_service() {
                     } else if let Some(function) = self.scope_function(pick.pid, &name) {
                         let hooked = self.is_hooked(function.function_id);
                         let item = ui.button(if hooked { "Unhook function" } else { "Hook function" });
@@ -13361,12 +13517,23 @@ impl eframe::App for PerfrLiveApp {
                 // the flag outside apply_status's own transition tracking).
                 let capturing_now = self.status.capturing || self.recording;
                 if self.capture_was_active && !capturing_now && self.has_service() {
+                    if (!self.report_open || self.report_collapsed) && !reduced_motion(ctx) {
+                        self.report_reveal_start = Some(self.now_s);
+                    }
                     self.report_tab = ReportTab::TopDown;
                     self.report_open = true;
                     if self.report_collapsed || self.report_w_last < REPORT_COLLAPSE_W {
                         self.report_collapsed = false;
                         self.report_w_override = Some(SAMPLING_PANEL_DEFAULT_W);
                     }
+                    // The previous capture or selection can still have rows.
+                    // Do not offer them for copying while the new report loads.
+                    self.sampling = None;
+                    self.tree = None;
+                    self.scope_report = None;
+                    self.local_sample_count = 0;
+                    self.set_report_view(Default::default());
+                    self.report_selection.clear();
                     self.show_whole_capture_report();
                     self.needs_repaint = true;
                 }
@@ -13843,7 +14010,7 @@ fn sorted_tree_indices(nodes: &[crate::net::TreeNodeJson], sort: (u8, bool), hoo
 fn sort_header(ui: &mut Ui, name: &str, col: u8, sort: &mut (u8, bool), descending: bool, font: f32) {
     let active = sort.0 == col;
     let response = ui.add(egui::Label::new(RichText::new(format!("{name}   "))
-        .color(if active { theme::TEXT() } else { theme::MUTED() }).size(font - 0.5)).sense(Sense::click()));
+        .color(if active { theme::ACCENT() } else { theme::TEXT() }).size(font - 0.5)).sense(Sense::click()));
     if active { paint_sort_arrow(ui, Pos2::new(response.rect.right() - 5.0, response.rect.center().y), sort.1); }
     note_ui_rect(&format!("sort:{name}"), response.rect);
     if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to sort; click again to reverse").clicked() {
@@ -13934,14 +14101,20 @@ fn icon_button(ui: &mut Ui, label: &str, tip: &str, paint: fn(&egui::Painter, Re
 /// The one primary action: a red dot to record, a square on red to stop.
 /// The dot pulses while recording. Also the X key.
 fn record_button(ui: &mut Ui, recording: bool) -> egui::Response {
+    let label = if recording { "Stop" } else { "Record" };
     let resp = ui.add(
         egui::Button::new(RichText::new(" ").size(1.0))
             .fill(if recording { RECORD_RED } else { theme::TRACK() })
             .stroke(if recording { Stroke::NONE } else { Stroke::new(1.0, theme::HAIR()) })
-            .min_size(Vec2::new(30.0, 22.0))
+            .min_size(Vec2::new(72.0, 24.0))
             .corner_radius(4),
     );
-    let c = resp.rect.center();
+    let c = resp.rect.left_center() + Vec2::new(13.0, 0.0);
+    ui.painter().text(
+        c + Vec2::new(11.0, 0.0), Align2::LEFT_CENTER, label,
+        FontId::new(12.0, fonts::medium()),
+        if recording { Color32::WHITE } else { theme::TEXT() },
+    );
     if recording {
         let t = ui.input(|i| i.time);
         let pulse = 0.55 + 0.45 * ((t * 3.0).sin() as f32 * 0.5 + 0.5);
@@ -13957,7 +14130,7 @@ fn record_button(ui: &mut Ui, recording: bool) -> egui::Response {
             ui.painter().circle_stroke(c, 7.0, Stroke::new(1.0, theme::TEXT()));
         }
     }
-    note_ui_rect(if recording { "Stop" } else { "Record" }, resp.rect);
+    note_ui_rect(label, resp.rect);
     resp
 }
 
@@ -14070,35 +14243,42 @@ fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
     clicked
 }
 
-/// Tabs: plain text, the current one in the accent with a rule under it.
-/// Returns the index clicked, if any.
-fn tab_strip(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize> {
+fn reduced_motion(ctx: &Context) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(query) = web_sys::window()
+        .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+    {
+        return query.matches();
+    }
+    ctx.style().animation_time <= 0.0
+}
+
+/// Keep the sampling views together when the tools need a second line.
+fn report_tabs(ui: &mut Ui, tabs: &[ReportTab], selected: ReportTab) -> Option<ReportTab> {
     let mut clicked = None;
-    for (i, label) in labels.iter().enumerate() {
-        let on = i == selected;
-        let resp = ui.add(
-            egui::Button::new(
-                RichText::new(*label)
-                    .family(fonts::medium())
-                    .size(11.0)
-                    .color(if on { theme::ACCENT() } else { theme::MUTED() }),
-            )
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .min_size(Vec2::new(0.0, 22.0))
-            .corner_radius(0),
-        );
-        if on {
-            let r = resp.rect;
-            ui.painter().line_segment(
-                [Pos2::new(r.left() + 4.0, r.bottom() - 1.0), Pos2::new(r.right() - 4.0, r.bottom() - 1.0)],
-                Stroke::new(2.0, theme::ACCENT()),
-            );
-        }
-        note_ui_rect(label, resp.rect);
-        if resp.clicked() {
-            clicked = Some(i);
-        }
+    let split = if ui.available_width() < 400.0 {
+        4
+    } else if tabs.len() > 8 {
+        6
+    } else {
+        tabs.len()
+    };
+    for group in tabs.chunks(split) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for &tab in group {
+                let on = tab == selected;
+                let text = RichText::new(tab.label()).family(fonts::medium()).size(12.0)
+                    .color(if on { theme::CANVAS() } else { theme::TEXT() });
+                let resp = ui.add(egui::Button::new(text)
+                    .fill(if on { theme::ACCENT() } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE)
+                    .min_size(Vec2::new(0.0, 24.0))
+                    .corner_radius(4));
+                note_ui_rect(tab.label(), resp.rect);
+                if resp.clicked() { clicked = Some(tab); }
+            }
+        });
     }
     clicked
 }
@@ -14358,15 +14538,15 @@ fn paint_percent_bar(ui: &Ui, rect: Rect, percent: f64, strong: bool) {
         painter.rect_filled(
             filled,
             2.0,
-            if strong { Color32::from_rgb(0x3A, 0x54, 0x68) } else { Color32::from_rgb(0x24, 0x2C, 0x36) },
+            theme::INPUT().lerp_to_gamma(theme::ACCENT(), if strong { 0.32 } else { 0.16 }),
         );
     }
     painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
+        rect.right_center() - Vec2::new(5.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
         format!("{percent:.1}%"),
-        FontId::monospace(10.5),
-        if strong { theme::TEXT() } else { theme::MUTED() },
+        FontId::monospace(11.0),
+        theme::TEXT(),
     );
 }
 
@@ -15140,32 +15320,7 @@ fn name_click_toggles(clicked: bool, ctrl: bool) -> bool {
 /// numbers.
 fn percent_bar(ui: &mut Ui, percent: f64, strong: bool, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, theme::INPUT());
-    let fraction = (percent / 100.0).clamp(0.0, 1.0) as f32;
-    if fraction > 0.0 {
-        let mut filled = rect;
-        filled.set_width(rect.width() * fraction);
-        // Dimmed accent, so the bar reads as a background the text sits on
-        // rather than competing with it -- the Qt delegate darkens the
-        // palette highlight for the same reason.
-        painter.rect_filled(
-            filled,
-            2.0,
-            if strong {
-                Color32::from_rgb(0x3A, 0x54, 0x68)
-            } else {
-                Color32::from_rgb(0x24, 0x2C, 0x36)
-            },
-        );
-    }
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        format!("{percent:.1}%"),
-        FontId::monospace(10.5),
-        if strong { theme::TEXT() } else { theme::MUTED() },
-    );
+    paint_percent_bar(ui, rect, percent, strong);
 }
 
 /// How often the Live table re-sorts while a capture runs.
@@ -15232,8 +15387,8 @@ impl Default for UiTweaks {
     fn default() -> Self {
         UiTweaks {
             report_row_gap: 2.0,
-            report_col_gap: 16.0,
-            report_font: 11.0,
+            report_col_gap: 10.0,
+            report_font: 12.0,
             report_bar_w: 66.0,
             report_indent: 4.0,
             track_sort_every_s: 1.0,
@@ -16235,7 +16390,8 @@ fn paint_timebar(ui: &Ui, rect: Rect, t0: f64, t1: f64, origin_ns: f64) {
     // Signed: a window may start left of zero, and counting its first
     // tick as tick 0 put the long ticks wherever the window began.
     let mut step_i = (t / minor).round() as i64;
-    let font = FontId::new(10.0, FontFamily::Monospace);
+    let font = FontId::new(10.5, FontFamily::Monospace);
+    let tick_color = theme::MUTED().lerp_to_gamma(theme::TEXT(), 0.45);
     let mut last_label_right = f32::NEG_INFINITY;
     while t <= t1 {
         let x = rect.left() + ((t - t0) / span) as f32 * rect.width();
@@ -16261,13 +16417,13 @@ fn paint_timebar(ui: &Ui, rect: Rect, t0: f64, t1: f64, origin_ns: f64) {
                 // `origin_ns` into the same "0ns", which reads as a broken
                 // ruler rather than as "this is before the origin".
                 let text = format_ns(t - origin_ns);
-                let galley = painter.layout_no_wrap(text, font.clone(), theme::MUTED());
+                let galley = painter.layout_no_wrap(text, font.clone(), tick_color);
                 let label_x = x + 4.0;
                 let width = galley.rect.width();
                 // Drop a label rather than let it overlap: a gap in the ruler
                 // is readable, two numbers on top of each other are not.
                 if label_fits(label_x, width, last_label_right, rect.right()) {
-                    painter.galley(Pos2::new(label_x, rect.top() + 4.0), galley, theme::MUTED());
+                    painter.galley(Pos2::new(label_x, rect.top() + 4.0), galley, tick_color);
                     last_label_right = label_x + width;
                 }
             }

@@ -84,7 +84,7 @@ pub struct Theme {
     pub text: Argb,
     pub muted: Argb,
     pub accent: Argb,
-    /// Faint hairline, premultiplied `0xAARRGGBB`.
+    /// Faint hairline, unmultiplied `0xAARRGGBB`.
     pub hair: Argb,
     pub insert: Argb,
     pub playhead: Argb,
@@ -148,7 +148,7 @@ pub static PERFR: Theme = Theme {
     text: 0xFFC4_C7CC,
     muted: 0xFF6A_6E76,
     accent: 0xFF7A_A4C2,
-    hair: 0x1212_1212,
+    hair: 0x12FF_FFFF,
     insert: 0xFFD0_D8E0,
     playhead: 0xFFE8_EAEE,
     paper_playhead: 0xFF3A_3E46,

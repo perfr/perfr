@@ -121,6 +121,7 @@ features = [
     "XmlHttpRequestEventTarget",
     "XmlHttpRequestUpload",
     "Window",
+    "MediaQueryList",
     "VisualViewport",
     "CssStyleDeclaration",
     "HtmlElement",

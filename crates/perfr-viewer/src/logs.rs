@@ -596,6 +596,8 @@ mod tests {
     #[test]
     fn only_the_rows_scrolled_into_view_are_laid_out() {
         let ctx = egui::Context::default();
+        // The standalone viewer supplies its own fonts, including the row height.
+        crate::fonts::install(&ctx);
         let mut laid_out = 0;
         // Twice: the first frame of a scroll area measures itself.
         for _ in 0..2 {

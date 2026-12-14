@@ -61,13 +61,7 @@ pub fn ACCENT() -> Color32 {
     c(active().accent)
 }
 pub fn HAIR() -> Color32 {
-    let h = active().hair;
-    Color32::from_rgba_premultiplied(
-        (h >> 16) as u8,
-        (h >> 8) as u8,
-        h as u8,
-        (h >> 24) as u8,
-    )
+    c(active().hair)
 }
 pub fn INSERT() -> Color32 {
     c(active().insert)

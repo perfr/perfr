@@ -420,6 +420,16 @@ fn a_capture_ended_by_someone_else_opens_the_report_like_any_finished_capture() 
     assert!(!page.app.recording);
     assert!(page.app.report_open, "the capture ended and the report did not open");
     assert_eq!(page.app.report_tab, ReportTab::TopDown);
+    let first = page.rect_of("Flat").unwrap();
+    assert!(page.shows("Preparing sampling report…"));
+    page.frames(4);
+    let middle = page.rect_of("Flat").unwrap();
+    page.frames(12);
+    let end = page.rect_of("Flat").unwrap();
+    assert!(first.left() > middle.left() && middle.left() > end.left());
+    assert_eq!(first.top(), end.top(), "the tab strip stays on its line");
+    assert!(report_panel_is_showing(&page));
+    assert!(page.rect_of("report_splitter").is_some());
 }
 
 #[test]
@@ -1177,7 +1187,7 @@ fn process_name_leaves_room_for_restoring_hidden_threads() {
         page.frames(2);
         let row = page.rect_of("row:process:100").expect("process header");
         let label = page.text_rects.iter().zip(&page.texts)
-            .find(|(r, text)| row.contains(r.center()) && text.starts_with("pro"))
+            .find(|(r, text)| row.contains(r.center()) && text.starts_with("A p"))
             .map(|(r, _)| *r).expect("process label");
         let restore = page.text_rect("1 hidden").expect("restore control");
         assert!(label.right() <= row.right() - 74.0, "process label enters the control's space");
@@ -1508,7 +1518,7 @@ fn escape_in_the_scope_search_clears_the_search_and_keeps_the_selection() {
     let mut page = three_thread_page();
     page.app.selected_thread = Some((100, 102));
     page.frames(2);
-    let search = page.text_rect("scope").expect("the empty search box shows its hint");
+    let search = page.text_rect("Find scopes").expect("the empty search box shows its hint");
     page.click(search.center());
     page.type_text("work");
     assert_eq!(page.app.search, "work");
@@ -3507,6 +3517,9 @@ fn the_viewers_report_has_no_functions_tab() {
     assert!(viewer.shows("Flat"), "the report is open: {:?}", viewer.texts);
     assert!(!viewer.shows("Functions"), "Functions lists what a service indexed: {:?}", viewer.texts);
     assert!(!viewer.shows("Compare"), "comparing is the service's work: {:?}", viewer.texts);
+    let mut saved = Page::with(|app| *app = loaded_static_app());
+    open_report(&mut saved);
+    assert!(saved.shows("Flat") && !saved.shows("Functions") && !saved.shows("Compare"));
     let mut client = Page::new();
     open_report(&mut client);
     assert!(client.shows("Functions"), "{:?}", client.texts);

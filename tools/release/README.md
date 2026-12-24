@@ -5,7 +5,8 @@
 [`release.sh`](release.sh) bumps the release versions, commits
 `Release perfr X.Y.Z`, and pushes an annotated `perfr-v*` tag. Pushing the
 tag is what publishes. `--dry-run` stops before the commit, the tag, and
-the push. [docs/releasing.md](../../docs/releasing.md) is the full
+the push. Use `--wait` to follow both workflows after pushing the tag.
+[docs/releasing.md](../../docs/releasing.md) is the full
 description, including what happens when `main` rejects the push.
 
 `test_release.sh` runs shellcheck and the script against a temporary
@@ -66,8 +67,8 @@ python3 -m venv /tmp/v
 /tmp/v/bin/perfr --help
 ```
 
-CI (`.github/workflows/python-wheels.yml`) runs the matrix on a `perfr-v*`
-tag (not the legacy C++ `v1.*` tags) and publishes to PyPI via Trusted
-Publishing — configure the publishers for `perfr-api` and `perfr`
-on PyPI once before the first tagged release. `workflow_dispatch` builds
-wheels and does not publish. See [docs/releasing.md](../../docs/releasing.md).
+CI (`.github/workflows/python-wheels.yml`) checks matching wheel pairs with
+`wheel_release.py`. A `perfr-v*` push publishes them to PyPI via Trusted
+Publishing and attaches the same files to the GitHub release. Manual runs
+stop after validating the build. See [docs/releasing.md](../../docs/releasing.md)
+for the two publisher settings, retries and the `pipx` fallback.

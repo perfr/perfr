@@ -248,6 +248,10 @@ case "$cmd" in
     esac
     ;;
   run)
+    if [ "$1" = watch ]; then
+      [ "$2" != "${GH_MOCK_FAILED_RUN:-}" ]
+      exit $?
+    fi
     tag=${GH_MOCK_TAG:-}
     if [ -z "$tag" ]; then
       exit 0
@@ -292,6 +296,7 @@ run_release() {
         GIT_COMMITTER_EMAIL=wrong@example.com \
         GH_MOCK_LOG="$MOCK_LOG" \
         GH_MOCK_MODE="${GH_MOCK_MODE:-green}" \
+        GH_MOCK_FAILED_RUN="${GH_MOCK_FAILED_RUN:-}" \
         GH_MOCK_TAG="${GH_MOCK_TAG:-}" \
         PERFR_RELEASE_POLL_ATTEMPTS="${PERFR_RELEASE_POLL_ATTEMPTS:-1}" \
         PERFR_RELEASE_POLL_SLEEP="${PERFR_RELEASE_POLL_SLEEP:-0}" \
@@ -369,8 +374,8 @@ assert_has "dry-run: would commit \"Release perfr 0.1.2\" as Pierric Gimmig <pie
 assert_has "dry-run: not committing, tagging, or pushing."
 assert_has "ignoring perfr-vnope"
 assert_lacks "v1.9.9"
-git -C "$REPO" tag --list 'perfr-v0.1.2' | grep -q . && fail "dry-run created a tag"
-git -C "$REPO" status --porcelain | grep -q . && fail "dry-run dirtied the tree"
+git -C "$REPO" tag --list 'perfr-v0.1.2' | grep . >/dev/null && fail "dry-run created a tag"
+git -C "$REPO" status --porcelain | grep . >/dev/null && fail "dry-run dirtied the tree"
 
 it "minor, major, and rc numbers"
 run_release "$REPO" --dry-run --minor
@@ -495,17 +500,21 @@ assert_fail
 assert_has "confirmation was not y"
 assert_has "Nothing was committed or tagged"
 [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ] || fail "HEAD moved"
-git -C "$REPO" status --porcelain | grep -q . && fail "tree dirty after n"
+git -C "$REPO" status --porcelain | grep . >/dev/null && fail "tree dirty after n"
 
 it "tags a release and refuses to repeat that tag"
 GH_MOCK_TAG=perfr-v0.1.2
-run_release "$REPO" --patch <<EOF
+run_release "$REPO" --patch --wait <<EOF
 y
 EOF
 assert_ok
 assert_has "https://github.com/test/perfr/actions/runs/123"
 assert_has "https://github.com/test/perfr/actions/runs/456"
 assert_has "https://github.com/test/perfr/releases/tag/perfr-v0.1.2"
+assert_has "Both release workflows succeeded"
+for id in 123 456; do
+  grep -q "run watch $id .*--exit-status" "$MOCK_LOG" || fail "missing workflow watch $id"
+done
 meta=$(git -C "$REPO" log -1 --format='%an|%ae|%cn|%ce|%s')
 [ "$meta" = "Pierric Gimmig|pierric.gimmig@gmail.com|Pierric Gimmig|pierric.gimmig@gmail.com|Release perfr 0.1.2" ] ||
   fail "commit identity: $meta"
@@ -513,7 +522,7 @@ meta=$(git -C "$REPO" log -1 --format='%an|%ae|%cn|%ce|%s')
 got=$(git -C "$REPO" for-each-ref refs/tags/perfr-v0.1.2 --format='%(taggername)|%(taggeremail)|%(contents:subject)')
 [ "$got" = "Pierric Gimmig|<pierric.gimmig@gmail.com>|Release perfr 0.1.2" ] ||
   fail "tagger: $got"
-git -C "$REPO" ls-remote --tags origin refs/tags/perfr-v0.1.2 | grep -q perfr-v0.1.2 ||
+git -C "$REPO" ls-remote --tags origin refs/tags/perfr-v0.1.2 | grep perfr-v0.1.2 >/dev/null ||
   fail "tag was not pushed"
 grep -q 'version = "0.1.2"' "$REPO/crates/perfr/Cargo.toml" || fail "perfr cargo version"
 grep -q 'version = "0.1.2"' "$REPO/crates/perfr-api/Cargo.toml" || fail "api cargo version"
@@ -521,16 +530,27 @@ grep -q '__version__ = "0.1.2"' "$REPO/crates/perfr/python/perfr/__init__.py" ||
 grep -q '__version__ = "0.1.2"' "$REPO/crates/perfr-api/python/perfr_api/__init__.py" || fail "api version"
 grep -q 'perfr-api==0.1.2' "$REPO/crates/perfr/python/pyproject.toml" || fail "pin"
 grep -q 'name = "ndk-context"' "$REPO/Cargo.lock" || fail "lock lost ndk"
-grep -A1 'name = "ndk-context"' "$REPO/Cargo.lock" | grep -q 'version = "0.1.1"' ||
+grep -A1 'name = "ndk-context"' "$REPO/Cargo.lock" | grep 'version = "0.1.1"' >/dev/null ||
   fail "unrelated lock version changed"
-grep -A1 'name = "perfr"$' "$REPO/Cargo.lock" | grep -q 'version = "0.1.2"' || fail "lock perfr"
-grep -A1 'name = "perfr-api"' "$REPO/Cargo.lock" | grep -q 'version = "0.1.2"' || fail "lock api"
+grep -A1 'name = "perfr"$' "$REPO/Cargo.lock" | grep 'version = "0.1.2"' >/dev/null || fail "lock perfr"
+grep -A1 'name = "perfr-api"' "$REPO/Cargo.lock" | grep 'version = "0.1.2"' >/dev/null || fail "lock api"
 run_release "$REPO" --dry-run --version 0.1.2
 assert_fail
 assert_has "not newer than the latest tag"
 run_release "$REPO" --dry-run --patch
 assert_ok
 assert_has "version: 0.1.2 -> 0.1.3"
+
+it "reports a failed build after pushing and still watches the second workflow"
+WAIT_REPO=$TMP/wait
+make_repo "$WAIT_REPO" "0.1.1"
+: >"$MOCK_LOG"
+GH_MOCK_FAILED_RUN=123 run_release "$WAIT_REPO" --patch --wait <<EOF
+y
+EOF
+assert_fail
+assert_has "Tag perfr-v0.1.2 was already pushed"
+grep -q 'run watch 456 ' "$MOCK_LOG" || fail "skipped the second workflow"
 
 it "a tag that exists on origin is refused after fetch"
 ONLY_REMOTE=$TMP/only-remote

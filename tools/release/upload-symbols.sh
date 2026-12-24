@@ -5,9 +5,9 @@
 #
 # Upload symbol-store directories to the Perfr R2/S3 bucket.
 #
-# This step is meant to be skipped. With no bucket, no credentials or no
-# aws CLI it prints why and exits 0. The release already carries the same tree as
-# perfr-<version>-<target>-symstore.tar.gz.
+# The mirror is optional. Skip only if no destination is configured.
+# A partial configuration fails independently of the published archives.
+# Use --check-config to validate the settings without transferring files.
 #
 #   PERFR_SYMBOL_STORE_BUCKET            bucket name (required to upload)
 #   PERFR_SYMBOL_STORE_ACCESS_KEY_ID     or AWS_ACCESS_KEY_ID
@@ -26,17 +26,29 @@ bucket="${PERFR_SYMBOL_STORE_BUCKET:-}"
 key="${PERFR_SYMBOL_STORE_ACCESS_KEY_ID:-${AWS_ACCESS_KEY_ID:-}}"
 secret="${PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY:-${AWS_SECRET_ACCESS_KEY:-}}"
 
-if [ -z "$bucket" ] || [ -z "$key" ] || [ -z "$secret" ]; then
-    cat <<'EOF'
-symbol store upload: skipped.
-PERFR_SYMBOL_STORE_BUCKET or the access key is not set.
-The symbol-store layout is attached to this release as
-perfr-<version>-<target>-symstore.tar.gz. To upload later, unpack those
-archives and sync them to the bucket. docs/releasing.md names the variables.
-EOF
+if [ -z "$bucket${PERFR_SYMBOL_STORE_ENDPOINT:-}${PERFR_SYMBOL_STORE_PREFIX:-}${PERFR_SYMBOL_STORE_REGION:-}${PERFR_SYMBOL_STORE_ACCESS_KEY_ID:-}${PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY:-}" ]; then
+    message="Symbol mirror disabled. The three symstore archives are available on the GitHub release."
+    echo "$message"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        echo "$message" >>"$GITHUB_STEP_SUMMARY"
+    fi
     exit 0
 fi
 
+if [ -z "$bucket" ] || [ -z "$key" ] || [ -z "$secret" ]; then
+    echo "Incomplete symbol mirror configuration. Set the bucket, access key ID and secret access key." >&2
+    exit 2
+fi
+if ! command -v aws >/dev/null 2>&1; then
+    echo "The configured symbol mirror requires the AWS CLI." >&2
+    exit 2
+fi
+if [ "${1:-}" = "--check-config" ]; then
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "enabled=true" >>"$GITHUB_OUTPUT"
+    fi
+    exit 0
+fi
 if [ "$#" -lt 1 ]; then
     echo "symbol store upload: no directories were passed" >&2
     exit 2
@@ -45,20 +57,6 @@ fi
 export AWS_ACCESS_KEY_ID="$key"
 export AWS_SECRET_ACCESS_KEY="$secret"
 export AWS_DEFAULT_REGION="${PERFR_SYMBOL_STORE_REGION:-auto}"
-
-# No aws CLI is a skip too. This used to pip-install whatever awscli was
-# newest, in the one job that holds the bucket keys and the token that
-# publishes the release; an unpinned package from the network does not
-# belong there. GitHub's Ubuntu runners ship the CLI.
-if ! command -v aws >/dev/null 2>&1; then
-    message="symbol store upload: skipped, there is no aws CLI on this machine. The symstore archives are still release assets; unpack and sync them to upload later."
-    if [ -n "${GITHUB_ACTIONS:-}" ]; then
-        echo "::warning title=Symbol store upload skipped::${message}"
-    else
-        echo "$message" >&2
-    fi
-    exit 0
-fi
 
 prefix="${PERFR_SYMBOL_STORE_PREFIX:-}"
 prefix="${prefix#/}"
@@ -80,4 +78,7 @@ for dir do
     fi
 done
 
-echo "symbol store upload: synced to ${dest}"
+echo "Symbol store upload complete."
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "Synced $# symbol trees to the configured mirror." >>"$GITHUB_STEP_SUMMARY"
+fi

@@ -65,6 +65,7 @@ Options:
   --major            bump the major number and set minor and patch to 0
   --version X.Y.Z    use this version (X.Y.Z-rc.N is also accepted)
   --rc               publish perfr-vX.Y.Z-rc.N instead of a stable tag
+  --wait             watch both release workflows and fail if either fails
   --force            skip the CI-is-green check, and nothing else
   --dry-run          run every check and print the summary; do not
                      commit, tag, or push, and do not ask for confirmation
@@ -931,7 +932,10 @@ open_release_pr() {
   local branch="release/${tag}" bodyfile pr_url
   printf 'error: push to main was rejected.\n' >&2
   printf '%s\n' "$push_error" >&2
-  if git ls-remote --heads origin "refs/heads/${branch}" | grep -q .; then
+  local remote_branch
+  remote_branch=$(git ls-remote --heads origin "refs/heads/${branch}") ||
+    die "could not check whether $branch exists on origin"
+  if [ -n "$remote_branch" ]; then
     die "origin already has $branch. This script will not force-push it. No tag was created."
   fi
   if ! git push origin "HEAD:refs/heads/${branch}"; then
@@ -992,7 +996,8 @@ EOF
 
 find_run_url() {
   local repo=$1 workflow=$2 tag=$3
-  local attempt=0 line branch url
+  local attempt=0 branch url commit
+  commit=$(git rev-parse HEAD) || return 1
   while [ "$attempt" -lt "$POLL_ATTEMPTS" ]; do
     attempt=$((attempt + 1))
     while IFS=$(printf '\t') read -r branch url || [ -n "${branch:-}" ]; do
@@ -1002,7 +1007,7 @@ find_run_url() {
         return 0
       fi
     done <<EOF
-$(gh run list --repo "$repo" --workflow "$workflow" --limit 30 \
+$(gh run list --repo "$repo" --workflow "$workflow" --event push --commit "$commit" --limit 30 \
   --json url,headBranch --jq '.[] | [.headBranch, .url] | @tsv' 2>/dev/null || true)
 EOF
     if [ "$attempt" -lt "$POLL_ATTEMPTS" ]; then
@@ -1013,7 +1018,7 @@ EOF
 }
 
 print_urls() {
-  local repo=$1 tag=$2
+  local repo=$1 tag=$2 wait_for_builds=$3
   local release_url="https://github.com/${repo}/releases/tag/${tag}"
   local rust_fallback="https://github.com/${repo}/actions/workflows/release-rust.yml"
   local wheels_fallback="https://github.com/${repo}/actions/workflows/python-wheels.yml"
@@ -1036,10 +1041,22 @@ print_urls() {
   fi
   printf 'Release: %s\n' "$release_url"
   printf 'The Release page is empty until the publish job finishes.\n'
+  if [ "$wait_for_builds" -eq 1 ]; then
+    local link failed=0
+    for link in "$rust_url" "$wheels_url"; do
+      if [ -z "$link" ] || ! gh run watch "${link##*/}" --repo "$repo" --interval 20 --exit-status; then
+        failed=1
+      fi
+    done
+    if [ "$failed" -ne 0 ]; then
+      die "Tag $tag was already pushed. Check both workflows above and retry failed jobs on that tag."
+    fi
+    printf 'Both release workflows succeeded for %s.\n' "$tag"
+  fi
 }
 
 main() {
-  local bump="" explicit="" rc=0 dry_run=0 force=0
+  local bump="" explicit="" rc=0 dry_run=0 force=0 wait_for_builds=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -h | --help)
@@ -1048,6 +1065,7 @@ main() {
         ;;
       --dry-run) dry_run=1 ;;
       --force) force=1 ;;
+      --wait) wait_for_builds=1 ;;
       --patch | --minor | --major)
         if [ -n "$bump" ] || [ -n "$explicit" ]; then
           die "pass only one of --patch, --minor, --major, or --version"
@@ -1228,7 +1246,7 @@ main() {
     exit 1
   fi
   printf '%s\n' "$tag_push"
-  print_urls "$repo" "$tag"
+  print_urls "$repo" "$tag" "$wait_for_builds"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

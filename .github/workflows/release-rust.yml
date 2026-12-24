@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 #
-# Rust perfr release for Linux x86-64 and macOS (universal).
+# Rust perfr release for Linux x86-64, macOS (universal) and Windows x86-64.
 #
 # Tags are perfr-vX.Y.Z (optional suffix, e.g. perfr-v0.1.0-rc.1).
 # That scheme does not collide with the legacy C++ line (v1.* and
@@ -22,7 +22,7 @@
 
 env:
   # Empty on a manual run with no tag, so the stamp stays `dev+<hash>`.
-  PERFR_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || '' }}
+  PERFR_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || github.event.inputs.tag || '' }}
   # What every job checks out. A manual run for a tag starts from a branch:
   # without this it would build the branch and publish the result under the
   # tag. Empty (the event's own ref) in every other case.
@@ -501,55 +501,36 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Combined checksums
+      - name: Check archives and combine checksums
         run: |
           set -euo pipefail
           cd dist
+          archives=(perfr-client.tar.gz perfr-viewer.tar.gz perfr-linux-x86_64.tar.gz
+                    perfr-macos-universal.tar.gz perfr-windows-x86_64.zip)
+          for platform in linux-x86_64 macos-universal windows-x86_64; do
+            test -s "sizes-$platform.txt"
+            for kind in debug symstore; do
+              if [[ -n "$PERFR_RELEASE_TAG" ]]; then
+                archives+=("$PERFR_RELEASE_TAG-$platform-$kind.tar.gz")
+              else
+                archives+=(perfr-*-"$platform-$kind".tar.gz)
+              fi
+            done
+          done
+          test "${#archives[@]}" -eq 11
+          for archive in "${archives[@]}"; do
+            test -s "$archive"
+            sha256sum "$archive" | grep -Fx -f - "$archive.sha256"
+          done
           sha256sum ./*.tar.gz ./*.zip | tee SHA256SUMS
 
-      - name: Upload symbol store, or skip
-        env:
-          PERFR_SYMBOL_STORE_BUCKET: ${{ secrets.PERFR_SYMBOL_STORE_BUCKET }}
-          PERFR_SYMBOL_STORE_ENDPOINT: ${{ secrets.PERFR_SYMBOL_STORE_ENDPOINT }}
-          PERFR_SYMBOL_STORE_REGION: ${{ secrets.PERFR_SYMBOL_STORE_REGION }}
-          PERFR_SYMBOL_STORE_PREFIX: ${{ secrets.PERFR_SYMBOL_STORE_PREFIX }}
-          PERFR_SYMBOL_STORE_ACCESS_KEY_ID: ${{ secrets.PERFR_SYMBOL_STORE_ACCESS_KEY_ID }}
-          PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY: ${{ secrets.PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          # Skips with a message when the bucket or credentials are unset.
-          # The symstore archives are still release assets. docs/releasing.md.
-          shopt -s nullglob
-          mkdir -p /tmp/perfr-symstore
-          found=0
-          for archive in dist/*-symstore.tar.gz; do
-            tar -C /tmp/perfr-symstore -xzf "$archive"
-            found=1
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "symbol store upload: no symstore archives were built"
-            exit 0
-          fi
-          mapfile -t dirs < <(find /tmp/perfr-symstore -mindepth 1 -maxdepth 1 -type d | sort)
-          chmod +x tools/release/upload-symbols.sh
-          tools/release/upload-symbols.sh "${dirs[@]}"
-
-      - name: Publish, or stop after the artifacts
+      - name: Publish the tagged release
+        if: env.PERFR_RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          TAG_INPUT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || '' }}
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" = "tag" ]; then
-            tag="$REF_NAME"
-          elif [ -n "${TAG_INPUT:-}" ]; then
-            tag="$TAG_INPUT"
-          else
-            echo "workflow_dispatch without a tag: artifacts only, no GitHub Release and no tag."
-            exit 0
-          fi
+          tag="$PERFR_RELEASE_TAG"
           if ! [[ "$tag" =~ ^perfr-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
             echo "refusing tag '$tag'"
             echo "use perfr-vX.Y.Z or perfr-vX.Y.Z-suffix. v1.* is the legacy C++ line."
@@ -595,15 +576,19 @@ jobs:
               "the service behind it, as it is embedded in the binaries above. Packed the same way "
               "from `crates/perfr-client/viewer-dist`, with its own `.sha256`.\n\n"
               "Checksums: `SHA256SUMS` and the per-archive `.sha256` files.\n\n"
-              "Install (fails with a clear message until a non-prerelease `perfr-v*` tag exists):\n\n"
+              "**Python packages**\n\n"
+              "The [wheel workflow](https://github.com/perfr/perfr/actions/workflows/python-wheels.yml) "
+              "attaches matching `perfr` and `perfr-api` wheels separately. Look for `WHEEL-SHA256SUMS` "
+              "when all platforms have finished. See the [pipx install and recovery instructions]"
+              "(https://github.com/perfr/perfr/blob/main/docs/releasing.md#recovering-a-release).\n\n"
+              "**Install the latest stable release**\n\n"
               "```\n"
               "curl -fsSL https://perfr.dev/install.sh | sh\n"
               "```\n\n"
-              "Windows (PowerShell):\n\n"
+              "**Windows (PowerShell)**\n\n"
               "```\n"
               "irm https://perfr.dev/install.ps1 | iex\n"
               "```\n\n"
-              "This is not a legacy C++ nightly (`nightly-*` / `v1.*`).\n"
           )
           PY
           {
@@ -614,7 +599,6 @@ jobs:
             cat dist/sizes-*.txt
             echo '```'
           } >> "$notes"
-          # The repository is checked out so the symbol-store upload script is here.
           # gh still gets --repo: the release is attached to the tag, not to this branch.
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "perfr $tag" --notes-file "$notes")
           if [[ "$tag" =~ ^perfr-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -623,3 +607,49 @@ jobs:
             args+=(--prerelease --latest=false)
           fi
           gh release create "$tag" dist/* "${args[@]}"
+
+  symbol-store:
+    name: Sync release symbols
+    needs: publish
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PERFR_RELEASE_REF }}
+          persist-credentials: false
+      - name: Check the optional symbol destination
+        id: config
+        env:
+          PERFR_SYMBOL_STORE_BUCKET: ${{ secrets.PERFR_SYMBOL_STORE_BUCKET }}
+          PERFR_SYMBOL_STORE_ACCESS_KEY_ID: ${{ secrets.PERFR_SYMBOL_STORE_ACCESS_KEY_ID }}
+          PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY: ${{ secrets.PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY }}
+          PERFR_SYMBOL_STORE_ENDPOINT: ${{ secrets.PERFR_SYMBOL_STORE_ENDPOINT }}
+          PERFR_SYMBOL_STORE_PREFIX: ${{ secrets.PERFR_SYMBOL_STORE_PREFIX }}
+          PERFR_SYMBOL_STORE_REGION: ${{ secrets.PERFR_SYMBOL_STORE_REGION }}
+        run: sh tools/release/upload-symbols.sh --check-config
+      - name: Verify the three symbol archives
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist stores
+          gh release download "$PERFR_RELEASE_TAG" --dir dist --pattern '*-symstore.tar.gz' --pattern SHA256SUMS
+          for platform in linux-x86_64 macos-universal windows-x86_64; do
+            archive="$PERFR_RELEASE_TAG-$platform-symstore.tar.gz"
+            (cd dist && sha256sum "./$archive" | grep -Fx -f - SHA256SUMS)
+            tar -C stores -xzf "dist/$archive"
+          done
+      - name: Sync symbols to S3 or R2
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          PERFR_SYMBOL_STORE_BUCKET: ${{ secrets.PERFR_SYMBOL_STORE_BUCKET }}
+          PERFR_SYMBOL_STORE_ENDPOINT: ${{ secrets.PERFR_SYMBOL_STORE_ENDPOINT }}
+          PERFR_SYMBOL_STORE_REGION: ${{ secrets.PERFR_SYMBOL_STORE_REGION }}
+          PERFR_SYMBOL_STORE_PREFIX: ${{ secrets.PERFR_SYMBOL_STORE_PREFIX }}
+          PERFR_SYMBOL_STORE_ACCESS_KEY_ID: ${{ secrets.PERFR_SYMBOL_STORE_ACCESS_KEY_ID }}
+          PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY: ${{ secrets.PERFR_SYMBOL_STORE_SECRET_ACCESS_KEY }}
+        run: sh tools/release/upload-symbols.sh stores/*-symstore

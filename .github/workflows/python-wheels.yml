@@ -52,7 +52,7 @@ jobs:
         # Standard GitHub-hosted runners only. macos-14 is rejected as the
         # unsupported larger image macos-14-arm64-us-xl. macos-15 is arm64;
         # macos-15-intel is x86_64 (Apple's toolchain still cross-links the
-        # other Mac arch, but each wheel is built on its own arch).
+        # other Mac arch when the runner override is set).
         - { runner: ubuntu-22.04,    key: linux-x86_64 }
         - { runner: ubuntu-22.04,    key: linux-aarch64 }
         - { runner: macos-15,        key: macos-arm64 }
@@ -189,6 +189,17 @@ jobs:
         with:
           packages-dir: dist/perfr
           skip-existing: true
+
+      - name: Explain how to retry a failed upload
+        if: failure()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### Python upload failed
+          Check the failed step above. For a token scope error, confirm that both
+          PyPI projects trust `perfr/perfr`, `python-wheels.yml`, environment `pypi`.
+          [Check the publishers and retry this tag](https://github.com/perfr/perfr/blob/main/docs/releasing.md#publishing-permissions).
+          The GitHub wheel upload runs independently.
+          EOF
 
   verify:
     needs: [stage, publish]

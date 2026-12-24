@@ -39,7 +39,11 @@ try {
     & .\tools\frida\devkits.ps1 $target
     if ($LASTEXITCODE -ne 0) { throw 'Frida devkits' }
 
-    cargo +1.88.0 build --locked --release --target $target -p perfr
+    # perfr-lib-windows also builds perfr-lib's perfr.dll as a dependency.
+    # Its linker writes deps\perfr.pdb, which Cargo can hard-link to the
+    # service's perfr.pdb. Keep the two outputs apart even on cached builds.
+    $serviceDir = 'target\windows-service'
+    cargo +1.88.0 build --locked --release --target $target --target-dir $serviceDir -p perfr
     if ($LASTEXITCODE -ne 0) { throw 'perfr build failed' }
     cargo +1.88.0 build --locked --release --target $target -p perfr-api -p perfr-test-rust -p perfr-lib-windows --features perfr-lib-windows/native
     if ($LASTEXITCODE -ne 0) { throw 'perfr-api / libperfr build failed' }
@@ -48,7 +52,11 @@ try {
 
     New-Item -ItemType Directory -Force "$Output\include", "$Output\licenses" | Out-Null
     $files = @{
-        "target\$target\release\perfr.exe" = 'perfr.exe'
+        "$serviceDir\$target\release\perfr.exe" = 'perfr.exe'
+        "$serviceDir\$target\release\perfr.pdb" = 'perfr.pdb'
+        "target\$target\release\libperfr.pdb" = 'libperfr.pdb'
+        "target\$target\release\perfr_hook.pdb" = 'perfr_hook.pdb'
+        "target\$target\release\PerfrTestRust.pdb" = 'PerfrTestRust.pdb'
         "target\$target\release\perfr-hook.exe" = 'perfr-hook.exe'
         "target\$target\release\libperfr.dll" = 'libperfr.dll'
         "target\$target\release\libperfr.dll.lib" = 'libperfr.dll.lib'
@@ -62,15 +70,6 @@ try {
     foreach ($entry in $files.GetEnumerator()) {
         if (-not (Test-Path $entry.Key)) { throw "missing $($entry.Key)" }
         Copy-Item $entry.Key (Join-Path $Output $entry.Value) -Force
-    }
-    # Release builds compile full debug info. The PDBs stay out of the core
-    # zip; the release workflow publishes them. Copy every PDB next to the
-    # binary so that step can find the one the PE names.
-    Get-ChildItem "target\$target\release\*.pdb" | ForEach-Object {
-        Copy-Item $_.FullName (Join-Path $Output $_.Name) -Force
-    }
-    if (-not (Test-Path (Join-Path $Output 'perfr.pdb'))) {
-        throw 'perfr.pdb is missing; a release build keeps full debug info in the PDB'
     }
     Copy-Item 'tools\frida\licenses\*' "$Output\licenses\" -Force
 

@@ -414,6 +414,8 @@ jobs:
           key: release-rust-windows
       - name: Build service and SDK
         run: .\tools\build\build-service-windows.ps1
+      - name: Check PDB identities against the packaged Windows binaries
+        run: python tools/release/check_windows_symbols.py dist/windows/perfr.exe dist/windows
 
       - name: Pack the archive and the debug symbols
         run: |

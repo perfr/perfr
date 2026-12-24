@@ -10432,7 +10432,7 @@ impl PerfrLiveApp {
                         let selection = self.describe_selection_named();
                         match report.as_ref().map(|r| r.samples).or_else(|| self.tree.as_ref().map(|t| t.samples)) {
                             Some(count) => format!("{} samples  ·  {selection}", fmt_int(count)),
-                            None if self.local_sample_count > 0 => format!("{} samples selected", fmt_int(self.local_sample_count as u64)),
+                            None if self.local_sample_count > 0 => format!("{} samples selected", fmt_int(self.local_sample_count)),
                             None => selection,
                         }
                     };

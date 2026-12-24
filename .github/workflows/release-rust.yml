@@ -251,7 +251,8 @@ jobs:
   macos:
     name: macOS universal
     needs: [viewer]
-    runs-on: macos-15
+    # Either Mac host can build both architectures. Allow a capacity fallback.
+    runs-on: ${{ vars.PERFR_MACOS_RUNNER == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"

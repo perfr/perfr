@@ -44,7 +44,6 @@ GLIBC="2.17" # manylinux2014 floor
 # needed for cross builds.
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 
-command -v cargo-zigbuild >/dev/null || { echo "need cargo-zigbuild (pip install cargo-zigbuild ziglang)" >&2; exit 1; }
 python3 - <<'PY' || exit 1
 import sys
 try:
@@ -71,11 +70,12 @@ PY
 # speak the same ring protocol, and a stale pin would install a mismatch.
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/perfr-api/Cargo.toml" | head -1)
 drift() { echo "version drift: $1 (perfr-api Cargo.toml says $VERSION)" >&2; exit 1; }
-grep -q "^version = \"$VERSION\"" "$API_PKG/pyproject.toml" || drift "$API_PKG/pyproject.toml"
-grep -q "^version = \"$VERSION\"" "$SVC_PKG/pyproject.toml" || drift "$SVC_PKG/pyproject.toml"
-grep -q "\"perfr-api==$VERSION\"" "$SVC_PKG/pyproject.toml" || drift "perfr must pin perfr-api==$VERSION"
-grep -q "__version__ = \"$VERSION\"" "$API_PKG/perfr_api/__init__.py" || drift "$API_PKG/perfr_api/__init__.py"
-grep -q "__version__ = \"$VERSION\"" "$SVC_PKG/perfr/__init__.py" || drift "$SVC_PKG/perfr/__init__.py"
+grep -Fxq "version = \"$VERSION\"" "$ROOT/crates/perfr/Cargo.toml" || drift "crates/perfr/Cargo.toml"
+grep -Fxq "version = \"$VERSION\"" "$API_PKG/pyproject.toml" || drift "$API_PKG/pyproject.toml"
+grep -Fxq "version = \"$VERSION\"" "$SVC_PKG/pyproject.toml" || drift "$SVC_PKG/pyproject.toml"
+grep -Fq "\"perfr-api==$VERSION\"" "$SVC_PKG/pyproject.toml" || drift "perfr must pin perfr-api==$VERSION"
+grep -Fxq "__version__ = \"$VERSION\"" "$API_PKG/perfr_api/__init__.py" || drift "$API_PKG/perfr_api/__init__.py"
+grep -Fxq "__version__ = \"$VERSION\"" "$SVC_PKG/perfr/__init__.py" || drift "$SVC_PKG/perfr/__init__.py"
 echo "release version $VERSION"
 
 # key -> "lib_target service_target platform_tag lib_file"
@@ -178,6 +178,10 @@ build_and_tag() {
 for key in "$@"; do
   read -r lib_target svc_target plat lib_file <<<"$(target_spec "$key")"
   echo "== $key ($plat) =="
+  if ! native_mac "$key" && ! native_windows "$key" && ! command -v cargo-zigbuild >/dev/null; then
+    echo "need cargo-zigbuild (pip install cargo-zigbuild ziglang)" >&2
+    exit 1
+  fi
 
   rustup target add "$lib_target" "$svc_target" >/dev/null 2>&1 || true
 

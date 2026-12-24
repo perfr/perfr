@@ -25,6 +25,8 @@ on:
       - '.github/workflows/python-wheels.yml'
       - '.github/requirements/wheels.*'
       - 'tools/release/build_wheels.sh'
+      - 'tools/release/wheel_release.py'
+      - 'tools/release/attach_wheels.py'
       - 'tools/frida/**'
       - 'tools/windows/**'
       - 'crates/perfr/python/**'
@@ -34,11 +36,12 @@ on:
     tags:
     - 'perfr-v*'
 
-permissions: read-all
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -55,7 +58,8 @@ jobs:
         - { runner: macos-15,        key: macos-arm64 }
         - { runner: macos-15-intel,  key: macos-x86_64 }
         - { runner: windows-2022,    key: windows-x86_64 }
-    runs-on: ${{ matrix.runner }}
+    # The Apple toolchain can cross-link arm64 on Intel if arm64 runners are full.
+    runs-on: ${{ matrix.key == 'macos-arm64' && vars.PERFR_MACOS_RUNNER == 'macos-15-intel' && 'macos-15-intel' || matrix.runner }}
     defaults:
       run:
         # Git Bash on the Windows runner: build_wheels.sh is the one script.
@@ -98,6 +102,8 @@ jobs:
         foreach ($name in 'INCLUDE', 'LIB', 'LIBPATH') { "$name=$((Get-Item Env:$name).Value)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
 
     - name: Build wheels
+      env:
+        MACOSX_DEPLOYMENT_TARGET: "11.0"
       run: tools/release/build_wheels.sh ${{ matrix.key }}
 
     - name: Smoke test (Linux only; the runner arch matches x86_64)
@@ -127,19 +133,96 @@ jobs:
         path: dist/wheels/*.whl
         if-no-files-found: error
 
-  publish:
+  stage:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    # A failed or unassigned runner must not strand the other platforms.
+    # The failed matrix row stays red. Respect an explicitly cancelled run.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheels-*
+          path: incoming
+      - name: Validate platform pairs and the exact dependency pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/perfr/Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tools/release/check_tag.sh "$GITHUB_REF_NAME"
+          fi
+          python3 tools/release/wheel_release.py "perfr-v$version" --stage incoming --wheels dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: bundle
+        with:
+          name: pypi-pairs-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: stage
+    if: ${{ !cancelled() && needs.stage.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/perfr-v') }}
     runs-on: ubuntu-22.04
     environment: pypi
     permissions:
-      id-token: write # Trusted Publishing; no API token stored
+      id-token: write
     steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        path: dist
-        pattern: wheels-*
-        merge-multiple: true
-    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-      with:
-        packages-dir: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Publish the matching API wheels first
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/perfr-api
+          skip-existing: true
+      - name: Publish the CLI wheels
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/perfr
+          skip-existing: true
+
+  verify:
+    needs: [stage, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify published filenames and SHA-256 hashes on PyPI
+        run: python3 tools/release/wheel_release.py "$GITHUB_REF_NAME" --wheels dist
+
+  github-wheels:
+    needs: stage
+    if: ${{ !cancelled() && needs.stage.result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/perfr-v') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Attach the same wheels to the GitHub release independently of PyPI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/attach_wheels.py "$GITHUB_REF_NAME" dist

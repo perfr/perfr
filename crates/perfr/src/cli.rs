@@ -24,6 +24,7 @@ Examples:
   perfr capture --pid 1234 --duration-ms 5000 --out capture.pod
   perfr slice in.perfr.zip out.perfr.zip 0 1000000000
   perfr diff before.perfr.zip after.perfr.zip
+  perfr symbols fetch ./my-program
   perfr share capture.perfr.zip
   perfr mcp
   perfr skill install
@@ -38,7 +39,7 @@ perfr runs on Linux, macOS, and Windows. Sampling and the scheduler need
 Linux, or an elevated Windows prompt. macOS records manual scopes and Frida hooks.";
 
 const SUBCOMMANDS: &[&str] = &[
-    "serve", "capture", "slice", "diff", "share", "login", "logout", "mcp", "skill", "update", "doctor", "setup", "version",
+    "serve", "capture", "slice", "diff", "symbols", "share", "login", "logout", "mcp", "skill", "update", "doctor", "setup", "version",
 ];
 
 #[derive(Clone, Debug)]
@@ -127,6 +128,7 @@ pub fn command() -> Command {
         .subcommand(capture_cmd())
         .subcommand(slice_cmd())
         .subcommand(diff_cmd())
+        .subcommand(crate::symbols::command())
         .subcommand(share_cmd())
         .subcommand(login_cmd())
         .subcommand(logout_cmd())
@@ -161,6 +163,7 @@ pub fn render_top_help(color: bool) -> String {
                 ("capture", "Write a capture file for one process"),
                 ("slice", "Cut a saved capture to a time window"),
                 ("diff", "Say what changed between two captures, and how sure"),
+                ("symbols", "Publish, serve or fetch debug symbols"),
             ],
         ),
         (
@@ -260,6 +263,7 @@ fn clap_front(args: &[String]) -> Front {
         Some(("serve", sub)) => Front::Serve(serve_opts(sub)),
         Some(("capture", sub)) => Front::Capture(capture_opts(sub)),
         Some(("slice", sub)) => Front::Slice(slice_opts(sub)),
+        Some(("symbols", sub)) => Front::Exit(crate::symbols::run(sub)),
         Some(("diff", sub)) => Front::Exit(match diff_opts(sub) {
             Ok(opts) => crate::diff::run(opts),
             Err(error) => {

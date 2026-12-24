@@ -134,6 +134,17 @@ perfr mcp --http 127.0.0.1:44767 --url http://127.0.0.1:44766
 
 Sampling and the scheduler need an elevated prompt on Windows and are not in the macOS build, where the same tools say `supported: false` and still hook functions. The tool list and the limits are in [docs/manual/mcp.md](docs/manual/mcp.md).
 
+## Team symbols
+
+Publish detached Linux debug files or Windows PDBs once with
+`perfr symbols add --store ./symbols app.debug engine.pdb`.
+`perfr symbols serve --store ./symbols` runs a separate read-only server
+on loopback. It requires `PERFR_SYMBOL_TOKEN`. Set `PERFR_SYMBOL_SERVER` and
+the token on the profiling machine to fetch matching symbols when you
+select a process. For offline use, `perfr symbols fetch ./app` fills the
+local cache ahead of time. See [Team symbol server](docs/manual/symbols.md)
+for a walkthrough and HTTPS proxy setup.
+
 ## Several machines
 
 One viewer can show the processes of several machines on one timeline. The

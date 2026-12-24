@@ -39,7 +39,8 @@ pub use coff_symbols::{
     unwind_ranges, UnwindRange,
 };
 pub use debugfile::{
-    debuginfod_debuginfo, detached_debug_file, detached_debug_file_under, DEFAULT_DEBUG_ROOT,
+    debuginfod_debuginfo, detached_debug_file, detached_debug_file_under, symbol_store_roots,
+    DEFAULT_DEBUG_ROOT,
 };
 pub use debuglink::GnuDebugLink;
 pub use msvc::demangle_msvc;

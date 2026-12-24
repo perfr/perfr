@@ -12,10 +12,9 @@
 //! The source line of an address comes from the module's DWARF line table
 //! or its detached debug file, through `perfr_object::line_info`, which
 //! follows LLVM's rules for inlined code. Release archives strip DWARF out
-//! of the binary and publish it separately. The lookup is `.gnu_debuglink`
-//! (next to the file, in `.debug/`, or under `/usr/lib/debug`), then
-//! `/usr/lib/debug/.build-id`, then a debuginfod store at
-//! `PERFR_SYMBOL_PATH/buildid/<id>/debuginfo` or the debuginfod client
+//! of the binary and publish it separately. The lookup is the same as for
+//! sampling: the distribution's build ID directory, debug links, local
+//! symbol stores, the debuginfod client cache and the perfr download
 //! cache. A local `cargo build --release` still has the line table in the
 //! binary, because cargo is not asked to strip. A source file is served only if
 //! a disassembly named it or it sits under `PERFR_SOURCE_ROOTS`: the
@@ -29,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, Instruction, IntelFormatter, OpKind};
-use perfr_object::{detached_debug_file, parse_elf_metadata, ObjectSegment};
+use perfr_object::{parse_elf_metadata, ObjectSegment};
 
 use crate::functions::{file_offset_of, FunctionIndex, InstrumentableFunction};
 use crate::symbolize::{map_file, try_map_file, FileBytes};
@@ -84,7 +83,7 @@ fn disassemble_function(
         (metadata.sections, metadata.is_64_bit, None)
     } else {
         let metadata = parse_elf_metadata(&bytes, path)?;
-        let debug = detached_debug_file(Path::new(path), &metadata).and_then(|p| p.to_str().map(map_file));
+        let debug = crate::symbols::elf_debug_file(path, &metadata, None).and_then(|p| p.to_str().map(map_file));
         (metadata.loadable_segments, metadata.is_64_bit, debug)
     };
     let segments = &segments;

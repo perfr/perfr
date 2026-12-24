@@ -17,7 +17,7 @@
 //!   ring on one thread, per-CPU context switches, no symbols, written as a
 //!   pod stream (`perfr-wire`) that only `perfr-pod-dump` reads. With no
 //!   `--pid` it samples its own busy worker threads.
-//! - `slice`, `mcp`, `skill`, `update`, `doctor`, `setup`, `version`: the
+//! - `slice`, `symbols`, `mcp`, `skill`, `update`, `doctor`, `setup`, `version`: the
 //!   other commands.
 
 #[cfg(target_os = "macos")]
@@ -59,6 +59,7 @@ mod python_usdt;
 mod scopes;
 mod serve;
 mod symbolize;
+mod symbols;
 #[cfg(any(test, target_os = "linux"))]
 mod sysinfo;
 mod cpu_topology;

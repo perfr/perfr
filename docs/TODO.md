@@ -230,12 +230,14 @@ the key for automatic dedup. Separate symbol store keyed by build ID
 — captures reference build IDs, symbols fetched on demand, never
 embedded. One symbol upload serves every capture from that build.
 
-**Status: sharing done; the symbol store is not.** `POST /api/capture/share`
+**Status: sharing and live symbol lookup done.** `POST /api/capture/share`
 (the viewer's Share and Share slice) uploads the capture from the service to
 the bucket named by `PERFR_SHARE_BUCKET` and returns one link, which the
 hosted viewer opens with no service behind it. Setup is in
 `tools/sharing/README.md`, the check is `tools/e2e/share_capture.py`.
-Captures do not reference a symbol store keyed by build ID.
+`perfr symbols serve` supplies ELF debug files and PDBs to the live
+function indexer. Saved captures still need build
+identities and module-relative addresses for lookup after recording.
 
 ## 14. GitHub integration
 

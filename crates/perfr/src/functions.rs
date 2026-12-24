@@ -55,11 +55,15 @@ impl FunctionIndex {
     /// of the files behind them.
     #[cfg(target_os = "linux")]
     pub fn for_pid(pid: i32) -> FunctionIndex {
-        Self::for_pid_with_progress(pid, |_, _| {})
+        Self::for_pid_with_progress(pid, None, |_, _| {})
     }
 
     #[cfg(target_os = "linux")]
-    pub fn for_pid_with_progress(pid: i32, progress: impl Fn(usize, usize) + Sync) -> FunctionIndex {
+    pub fn for_pid_with_progress(
+        pid: i32,
+        client: Option<&crate::symbols::Client>,
+        progress: impl Fn(usize, usize) + Sync,
+    ) -> FunctionIndex {
         let Ok(content) = std::fs::read(format!("/proc/{pid}/maps")) else {
             return FunctionIndex { functions: Vec::new(), module_count: 0, safety: HashMap::new() };
         };
@@ -86,7 +90,7 @@ impl FunctionIndex {
         let mut pairs: Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> = {
             let _total = perfr_api::scope(format!("load symbols ({module_count} modules)"));
             crate::par_map(&paths, |path| {
-                let functions = Self::functions_of_module(path);
+                let functions = Self::functions_of_module(path, client);
                 progress(functions.len(), 1);
                 functions
             })
@@ -111,7 +115,10 @@ impl FunctionIndex {
     /// Every instrumentable function of one module file. Pure per-module work,
     /// so it runs on a worker thread; the self-profile scope is named for the
     /// file so the cost of each shows on the service's track.
-    fn functions_of_module(path: &str) -> Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> {
+    fn functions_of_module(
+        path: &str,
+        client: Option<&crate::symbols::Client>,
+    ) -> Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> {
         let module = path.rsplit('/').next().unwrap_or(path).to_string();
         let _load = perfr_api::scope(format!("load symbols: {module}"));
         let bytes = crate::symbolize::map_file(path);
@@ -127,7 +134,7 @@ impl FunctionIndex {
         let is_64_bit = metadata.as_ref().map(|m| m.is_64_bit).unwrap_or(true);
         // The detached debug file first, so a distribution's stripped library
         // offers its internal functions too; see symbolize.rs.
-        let Ok(symbols) = crate::symbolize::symbol_source(&bytes, Some(path)) else {
+        let Ok(symbols) = crate::symbolize::symbol_source(&bytes, Some(path), client) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -159,11 +166,15 @@ impl FunctionIndex {
     /// export table and exception table (see `symbolize::pe_symbols`).
     #[cfg(target_os = "windows")]
     pub fn for_pid(pid: i32) -> FunctionIndex {
-        Self::for_pid_with_progress(pid, |_, _| {})
+        Self::for_pid_with_progress(pid, None, |_, _| {})
     }
 
     #[cfg(target_os = "windows")]
-    pub fn for_pid_with_progress(pid: i32, progress: impl Fn(usize, usize) + Sync) -> FunctionIndex {
+    pub fn for_pid_with_progress(
+        pid: i32,
+        client: Option<&crate::symbols::Client>,
+        progress: impl Fn(usize, usize) + Sync,
+    ) -> FunctionIndex {
         let mut paths: Vec<String> = Vec::new();
         for module in crate::windows::modules_of(pid.max(0) as u32) {
             if !module.path.is_empty() && !paths.iter().any(|seen| seen.eq_ignore_ascii_case(&module.path)) {
@@ -174,7 +185,7 @@ impl FunctionIndex {
         let mut pairs: Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> = {
             let _total = perfr_api::scope(format!("load symbols ({module_count} modules)"));
             crate::par_map(&paths, |path| {
-                let functions = Self::functions_of_pe_module(path);
+                let functions = Self::functions_of_pe_module(path, client);
                 progress(functions.len(), 1);
                 functions
             })
@@ -194,7 +205,10 @@ impl FunctionIndex {
     }
 
     #[cfg(target_os = "windows")]
-    fn functions_of_pe_module(path: &str) -> Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> {
+    fn functions_of_pe_module(
+        path: &str,
+        client: Option<&crate::symbols::Client>,
+    ) -> Vec<(InstrumentableFunction, crate::hook_safety::HookSafety)> {
         let module = crate::symbolize::basename(path).to_string();
         let _load = perfr_api::scope(format!("load symbols: {module}"));
         let bytes = crate::symbolize::map_file(path);
@@ -202,7 +216,7 @@ impl FunctionIndex {
             return Vec::new();
         }
         let Ok(metadata) = perfr_object::parse_coff_metadata(&bytes, path) else { return Vec::new() };
-        let Ok(symbols) = crate::symbolize::symbol_source(&bytes, Some(path)) else { return Vec::new() };
+        let Ok(symbols) = crate::symbolize::symbol_source(&bytes, Some(path), client) else { return Vec::new() };
         let machine = if metadata.is_64_bit { crate::hook_safety::EM_X86_64 } else { crate::hook_safety::EM_386 };
         let mut out = Vec::new();
         for symbol in symbols {
@@ -231,7 +245,11 @@ impl FunctionIndex {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn for_pid_with_progress(pid: i32, progress: impl Fn(usize, usize) + Sync) -> FunctionIndex {
+    pub fn for_pid_with_progress(
+        pid: i32,
+        _client: Option<&crate::symbols::Client>,
+        progress: impl Fn(usize, usize) + Sync,
+    ) -> FunctionIndex {
         // Frida returns one completed catalogue on macOS.
         let index = Self::for_pid(pid);
         progress(index.len(), index.module_count());

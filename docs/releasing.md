@@ -162,7 +162,9 @@ and `sizes-<target>.txt`. The symstore layout is
 
 The disassembly view finds detached Linux debug info through
 `.gnu_debuglink`, `/usr/lib/debug/.build-id`, or
-`PERFR_SYMBOL_PATH/buildid/<id>/debuginfo`.
+`PERFR_SYMBOL_PATH/buildid/<id>/debuginfo`. The [team symbol server](manual/symbols.md)
+serves the unpacked Linux and Windows symbol layouts directly. Its client
+also checks the local download cache for matching debug files.
 `python3 tools/release/test_split_debug.py` tests the splitter.
 
 **publish** (`contents: write`):

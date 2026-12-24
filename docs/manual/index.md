@@ -66,6 +66,12 @@ On macOS the service records manual scopes and Frida function hooks, on Intel an
 
 The viewer is a Rust and WebAssembly page (egui, wgpu). It draws the [timeline](timeline.html), the [flame graph and reports](time.html), the [scheduler and the service’s own lanes](systems.html), and it opens a [saved capture or a Chrome trace](everywhere.html) with no service at all. A desktop, a tablet or a phone can open that page and connect to the service.
 
+## Profile a stripped build
+
+On Linux and Windows you can publish debug files from CI, then use the
+[team symbol server](symbols.md) to fetch matching symbols for function
+search and sampling. Downloads are opt-in. The local cache also works offline.
+
 ## Instrument your code
 
 Manual scopes show up when the **API** switch is on. It is on by default. With no `libperfr` next to the service, every call is a no-op.

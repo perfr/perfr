@@ -31,7 +31,7 @@ use perfr_maps::parse_maps;
 #[cfg(all(not(windows), any(test, target_os = "linux")))]
 use perfr_maps::{MemoryMapping, PROT_EXEC};
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
-use perfr_object::{detached_debug_file, load_symbols, parse_elf_metadata, ObjectSegment, SymbolTable};
+use perfr_object::{load_symbols, parse_elf_metadata, ObjectSegment, SymbolTable};
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
 use perfr_object::{is_pe, parse_coff_metadata};
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
@@ -170,6 +170,15 @@ impl FileCache {
 /// need the same file do not both read it: the second waits and finds it.
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
 static FILE_CACHE: Mutex<FileCache> = Mutex::new(FileCache::new());
+
+/// An index download can finish after a capture loaded the module's
+/// fallback names. Its size and mtime have not changed. Make the next
+/// symbolizer rebuild it, leaving active captures' Arc references intact.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn symbols_arrived(module: &str) {
+    let mut cache = FILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.files.retain(|file| file.identity.key != module);
+}
 
 /// Tells the symbol cache that a capture starts (see [`FileCache`]).
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -604,13 +613,17 @@ fn demangle(name: &str) -> String {
 /// detached debug file when `path` names a file that has one, else its own
 /// `.symtab`, else its `.dynsym`.
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
-pub(crate) fn symbol_source(bytes: &[u8], path: Option<&str>) -> Result<Vec<perfr_object::Symbol>, String> {
+pub(crate) fn symbol_source(
+    bytes: &[u8],
+    path: Option<&str>,
+    client: Option<&crate::symbols::Client>,
+) -> Result<Vec<perfr_object::Symbol>, String> {
     if is_pe(bytes) {
-        return pe_symbols(bytes, path.unwrap_or_default());
+        return pe_symbols(bytes, path.unwrap_or_default(), client);
     }
     if let Some(path) = path {
         if let Ok(metadata) = parse_elf_metadata(bytes, path) {
-            if let Some(debug) = detached_debug_file(std::path::Path::new(path), &metadata) {
+            if let Some(debug) = crate::symbols::elf_debug_file(path, &metadata, client) {
                 // Mapped, not read: an Unreal Shipping build's .debug is a
                 // gigabyte, of which the symbol and string tables are a few
                 // tens of megabytes. Reading all of it was most of the
@@ -631,7 +644,7 @@ pub(crate) fn symbol_source(bytes: &[u8], path: Option<&str>) -> Result<Vec<perf
 /// same three sources C++ perfr's `CoffFile` read, merged by address with
 /// the named entry winning.
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
-fn pe_symbols(bytes: &[u8], path: &str) -> Result<Vec<perfr_object::Symbol>, String> {
+fn pe_symbols(bytes: &[u8], path: &str, client: Option<&crate::symbols::Client>) -> Result<Vec<perfr_object::Symbol>, String> {
     let metadata = parse_coff_metadata(bytes, path)?;
     let mut by_address: std::collections::BTreeMap<u64, perfr_object::Symbol> = std::collections::BTreeMap::new();
     let mut add = |symbols: Vec<perfr_object::Symbol>, named: bool| {
@@ -656,7 +669,10 @@ fn pe_symbols(bytes: &[u8], path: &str) -> Result<Vec<perfr_object::Symbol>, Str
         }
     };
     if let Some(info) = &metadata.pdb_debug_info {
-        if let Some(pdb_path) = find_pdb(path, info) {
+        let pdb_path = find_pdb(path, info).or_else(|| {
+            crate::symbols::pdb_file(path, info, client)?.into_os_string().into_string().ok()
+        });
+        if let Some(pdb_path) = pdb_path {
             let pdb_bytes = map_file(&pdb_path);
             match perfr_object::load_pdb_symbols(&pdb_bytes, metadata.image_base) {
                 Ok(symbols) => add(symbols, true),
@@ -759,7 +775,7 @@ impl std::ops::Deref for FileBytes {
 
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
 fn sorted_symbols(bytes: &[u8], path: Option<&str>) -> Vec<(u64, u64, String)> {
-    let mut symbols: Vec<(u64, u64, String)> = symbol_source(bytes, path)
+    let mut symbols: Vec<(u64, u64, String)> = symbol_source(bytes, path, None)
         .unwrap_or_default()
         .into_iter()
         .filter(|symbol| symbol.address != 0)
@@ -940,7 +956,7 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap_or_default();
         let has_debug_file = parse_elf_metadata(&bytes, &path)
             .ok()
-            .and_then(|m| detached_debug_file(std::path::Path::new(&path), &m))
+            .and_then(|m| crate::symbols::elf_debug_file(&path, &m, None))
             .is_some();
         let dynsym = load_symbols(&bytes, SymbolTable::Dynamic).map(|s| s.len()).unwrap_or(0);
         if has_debug_file {
@@ -1367,7 +1383,7 @@ mod load_timing {
         let debug = metadata.as_ref().and_then(|m| perfr_object::detached_debug_file(std::path::Path::new(&path), m));
         eprintln!("detached_debug_file: {:?} -> {:?}", t.elapsed(), debug);
         let t = std::time::Instant::now();
-        let symbols = super::symbol_source(&bytes, Some(&path)).unwrap_or_default();
+        let symbols = super::symbol_source(&bytes, Some(&path), None).unwrap_or_default();
         eprintln!("symbol_source: {:?} ({} symbols)", t.elapsed(), symbols.len());
         let t = std::time::Instant::now();
         let sorted = super::sorted_symbols(&bytes, Some(&path));

@@ -9,7 +9,7 @@
 //! `-dbg` package's file is found: by build id under
 //! `/usr/lib/debug/.build-id/xx/rest.debug`, else by `.gnu_debuglink`, next
 //! to the file, in its `.debug/` directory, or under `/usr/lib/debug/<dir>/`,
-//! the way gdb looks. A build-id path is its own proof. A debuglink
+//! the way gdb looks. A distribution's build-id path is its own proof. A debuglink
 //! candidate is accepted when its own build-id note matches the file's
 //! (read from the note alone, the way gdb checks first), else when the
 //! link's CRC matches -- computed over the whole file, which for a game's
@@ -41,7 +41,8 @@ pub fn detached_debug_file(path: &Path, metadata: &ElfMetadata) -> Option<PathBu
 ///
 /// The release symbol store uses the debuginfod URL layout (`buildid/<id>/debuginfo`)
 /// so a static file server can answer debuginfod. The elfutils client cache
-/// stores the same file one directory higher (`<id>/debuginfo`).
+/// stores the same file one directory higher (`<id>/debuginfo`). Check the
+/// note in both: an empty cache entry can also mean a previous lookup missed.
 pub fn debuginfod_debuginfo(
     build_id: &str,
     store_roots: &[PathBuf],
@@ -53,13 +54,13 @@ pub fn debuginfod_debuginfo(
     }
     for root in store_roots {
         let candidate = root.join("buildid").join(&id).join("debuginfo");
-        if candidate.is_file() {
+        if candidate.is_file() && build_id_of(&candidate).as_deref() == Some(id.as_str()) {
             return Some(candidate);
         }
     }
     for root in cache_roots {
         let candidate = root.join(&id).join("debuginfo");
-        if candidate.is_file() {
+        if candidate.is_file() && build_id_of(&candidate).as_deref() == Some(id.as_str()) {
             return Some(candidate);
         }
     }
@@ -232,23 +233,27 @@ mod tests {
     #[test]
     fn a_symbol_store_buildid_path_is_the_debuginfod_url_layout() {
         let root = std::env::temp_dir().join(format!("perfr-symstore-{}", std::process::id()));
-        let id = "d12d54bc5b72ccce54a408bdeda65e2530740ac8";
+        let id = "c870ded0d308310ae63e33d73fc2cdf451f7a08f";
+        let symbols = testdata_dir().join("hello_world_elf.debug");
         let debuginfo = root.join("buildid").join(id).join("debuginfo");
         std::fs::create_dir_all(debuginfo.parent().unwrap()).unwrap();
-        std::fs::write(&debuginfo, b"split debug").unwrap();
+        std::fs::copy(&symbols, &debuginfo).unwrap();
         let cache = root.join("cache");
         let cached = cache.join(id).join("debuginfo");
         std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
-        std::fs::write(&cached, b"cached").unwrap();
+        std::fs::copy(&symbols, &cached).unwrap();
         assert_eq!(
             debuginfod_debuginfo(id, &[root.clone()], &[]).as_deref(),
             Some(debuginfo.as_path())
         );
-        // The store wins over the client cache. An empty store falls through.
+        // A different build in the store falls through to the client cache.
+        std::fs::copy(testdata_dir().join("hello_world_elf"), &debuginfo).unwrap();
         assert_eq!(
-            debuginfod_debuginfo(&id.to_ascii_uppercase(), &[], &[cache.clone()]).as_deref(),
+            debuginfod_debuginfo(&id.to_ascii_uppercase(), &[root.clone()], &[cache.clone()]).as_deref(),
             Some(cached.as_path())
         );
+        std::fs::write(&cached, b"").unwrap();
+        assert_eq!(debuginfod_debuginfo(id, &[root.clone()], &[cache]), None);
         assert_eq!(debuginfod_debuginfo("zz", &[root.clone()], &[]), None);
         assert_eq!(debuginfod_debuginfo("", &[root.clone()], &[]), None);
         std::fs::remove_dir_all(&root).unwrap();

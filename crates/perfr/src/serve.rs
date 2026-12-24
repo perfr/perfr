@@ -374,6 +374,7 @@ pub(crate) struct SymbolState {
     elapsed_ms: Option<u64>,
     functions_loaded: usize,
     modules_loaded: usize,
+    symbol_server: Option<crate::symbols::Stats>,
     pid: u32,
     status: String,
     error: String,
@@ -392,6 +393,7 @@ impl SymbolState {
             "status": if self.status.is_empty() { "idle" } else { self.status.as_str() },
             "module_count": modules,
             "function_count": functions,
+            "symbol_server": self.symbol_server,
             "error": self.error,
         })
         .to_string()
@@ -609,11 +611,15 @@ fn load_symbols_for(state: &Arc<Mutex<SymbolState>>, pid: u32) -> Result<(), Str
         .spawn(move || {
             // FunctionIndex::for_pid emits its own total "load symbols (N
             // modules)" scope around the parallel per-file loads.
-            let index = FunctionIndex::for_pid_with_progress(pid as i32, |functions, modules| {
+            // Only the background indexer fetches remote files. Captures
+            // and synchronous hook setup read whatever is already on disk.
+            let client = crate::symbols::Client::for_index();
+            let index = FunctionIndex::for_pid_with_progress(pid as i32, client.as_ref(), |functions, modules| {
                 if let Ok(mut guard) = state.lock() {
                     if guard.pid == pid && guard.started == Some(started) {
                         guard.functions_loaded += functions;
                         guard.modules_loaded += modules;
+                        guard.symbol_server = client.as_ref().map(crate::symbols::Client::stats);
                     }
                 }
             });

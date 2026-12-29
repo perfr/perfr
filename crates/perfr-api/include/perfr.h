@@ -71,6 +71,11 @@
  * declare the functions as ordinary externs, then link libperfr_api.a. For
  * musl and other targets without dlopen. The calls in your code do not change.
  *
+ * A build that can link nothing it did not compile defines PERFR_STATIC and
+ * compiles crates/perfr-api/cpp/perfr.cpp with its own sources in place of
+ * the archive: the same functions as one C++11 file. Linux only; its README
+ * says what that gives up.
+ *
  * REQUIREMENTS
  *
  * C99 or C++11; GCC, Clang or MSVC in dynamic mode (a process-wide table slot

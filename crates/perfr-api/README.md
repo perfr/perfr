@@ -30,7 +30,7 @@ branch until a service is capturing the process. The producer is a lock-free
 shared-memory ring: one `fetch_add`, one compare-exchange, a few plain stores
 and one release store, about twenty nanoseconds with the clock read.
 
-This crate is also the one implementation behind every other language:
+This crate is also the implementation behind every other language:
 
 - **C and C++** include `include/perfr.h`, a single header that links nothing
   and loads `libperfr` at run time (the shared library `crates/perfr-lib`
@@ -38,6 +38,10 @@ This crate is also the one implementation behind every other language:
   (`-I~/.local/include`; the sibling `include` of `PERFR_INSTALL_DIR` when
   that is set) or `<install dir>\include` on Windows. It still finds
   `libperfr` beside `perfr` on `PATH`.
+- **C++ from source** is `cpp/perfr.cpp`: the producer as one C++11 file, for
+  a program that can neither load `libperfr` nor link `libperfr_api.a`. It is
+  a second implementation, and `tests/cpp_source.rs` reads what it writes
+  with the service's reader. Linux only.
 - **Python** uses the `perfr-api` package on PyPI, pure Python over the same
   library.
 - **C#** is `csharp/`, package id `Perfr`. **Lua** is `lua/` (LuaJIT FFI and

@@ -109,6 +109,10 @@ five runs):
 | `perfr.cpp`, ftlc 0.5.5 `-O2` | 0.9 ns | 1.0 ns | 42 ns |
 | `libperfr_api.a` (`PERFR_STATIC`) | 1.4 ns | 3.0 ns | 47 ns |
 
+The reader in that table is the test's own, which only drains the rings. With
+the perfr 0.1.12 service recording, the same loop costs 73, 68, 70 and 79 ns
+in the four rows (median of five runs).
+
 macOS and Windows were not run: there the file is the no-op build, which was
 compiled and tested on Linux only (`-DPERFR_CPP_INERT`). aarch64 was not run.
 The file is not installed by the installers; it is in the repository beside

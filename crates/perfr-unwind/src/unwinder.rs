@@ -6,7 +6,6 @@
 //! copied stack slice.
 
 use crate::modules::load_module;
-use framehop::{UnwindIterator, Unwinder};
 use perfr_maps::{parse_maps, MemoryMapping, PROT_EXEC};
 use std::collections::HashMap;
 
@@ -286,7 +285,7 @@ impl ProcessUnwinder {
             framehop::aarch64::UnwindRegsAarch64::new(regs.link, regs.sp, regs.frame_pointer);
 
         let mut iterator =
-            UnwindIterator::new(&self.unwinder, regs.ip, arch_regs, &mut self.cache, &mut read_stack);
+            self.unwinder.iter_frames(regs.ip, arch_regs, &mut self.cache, &mut read_stack);
         loop {
             match iterator.next() {
                 Ok(Some(frame)) => {

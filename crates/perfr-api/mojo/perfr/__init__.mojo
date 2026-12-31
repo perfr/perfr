@@ -49,14 +49,14 @@ comptime ABI_VERSION = 1
 comptime TABLE_SIZE = 8 + 12 * 8
 
 
-# libc wants NUL-terminated names. `as_c_string_slice` appends the NUL in
+# libc wants NUL-terminated names. `as_c_string_span` appends the NUL in
 # place, so these two take a copy. libperfr takes pointer and length, so the
 # instrumentation calls below pass `as_bytes()` of the caller's string as is.
 def _env(name: String) -> String:
     var key = String(name)
     var found = external_call[
         "getenv", Optional[Pointer[c_char, MutAnyOrigin]]
-    ](key.as_c_string_slice())
+    ](key.as_c_string_span())
     if not found:
         return String("")
     return String(unsafe_from_utf8_ptr=found.value())
@@ -64,7 +64,7 @@ def _env(name: String) -> String:
 
 def _exists(path: String) -> Bool:
     var text = String(path)
-    return external_call["access", c_int](text.as_c_string_slice(), c_int(0)) == 0
+    return external_call["access", c_int](text.as_c_string_span(), c_int(0)) == 0
 
 
 struct Scope[origin: MutOrigin]:
@@ -261,7 +261,7 @@ def name_thread(name: String) raises -> Bool:
         var head = text.as_bytes()[:15]
         var cut = String(head)
         text = cut^
-    var bytes = text.as_c_string_slice()
+    var bytes = text.as_c_string_span()
     comptime if CompilationTarget.is_linux():
         var tid = external_call["pthread_self", c_ulong]()
         return external_call["pthread_setname_np", c_int](tid, bytes) == 0

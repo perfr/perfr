@@ -21,7 +21,7 @@ def env(name: String) -> String:
     var key = String(name)
     var found = external_call[
         "getenv", Optional[Pointer[c_char, MutAnyOrigin]]
-    ](key.as_c_string_slice())
+    ](key.as_c_string_span())
     if not found:
         return String("")
     return String(unsafe_from_utf8_ptr=found.value())
@@ -29,7 +29,7 @@ def env(name: String) -> String:
 
 def exists(path: String) -> Bool:
     var text = String(path)
-    return external_call["access", c_int](text.as_c_string_slice(), c_int(0)) == 0
+    return external_call["access", c_int](text.as_c_string_span(), c_int(0)) == 0
 
 
 def main() raises:

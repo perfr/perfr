@@ -3105,6 +3105,28 @@ impl PerfrLiveApp {
         self.follow = false;
     }
 
+    /// The lanes scrolled because the reader asked: the wheel and its
+    /// coast, a touch drag, the scrollbar, the arrow and page keys. Like
+    /// the two windows above it takes the camera from a story, which
+    /// otherwise poses the lanes again on the next frame and the scroll
+    /// lasts one. Every scroll but the story's own goes through here.
+    fn apply_lane_scroll(&mut self, y: f32) {
+        self.story.release_camera();
+        let y = clamp_offset(y, self.vscroll_max);
+        self.lane_scroll = y;
+        self.pending_vscroll = Some(y);
+        self.needs_repaint = true;
+    }
+
+    /// Fit the capture because the reader asked: the Fit button, Home, a
+    /// double click on the ruler, the menu. A story gives up the camera
+    /// for it as for any other move of theirs.
+    fn fit_for_reader(&mut self) {
+        self.story.release_camera();
+        self.fit_to_content();
+        self.needs_repaint = true;
+    }
+
     fn apply_pan_window(&mut self, t0: f64, t1: f64) {
         self.story.release_camera();
         let (t0, t1) = match self.content_span() {
@@ -5400,7 +5422,7 @@ impl PerfrLiveApp {
             self.follow = !self.follow;
             ui.close();
         }
-        if ui.button("Fit capture   Home").clicked() { self.fit_to_content(); ui.close(); }
+        if ui.button("Fit capture   Home").clicked() { self.fit_for_reader(); ui.close(); }
         ui.separator();
         ui.label("Pan time: A / D");
         ui.label("Zoom: W / S");
@@ -7097,9 +7119,7 @@ impl PerfrLiveApp {
             );
             if !self.in_self_pane { note_ui_rect("Fit", fit); }
             if hit.on_hover_text("Fit the entire capture (Home)").clicked() {
-                self.story.release_camera();
-                self.fit_to_content();
-                self.needs_repaint = true;
+                self.fit_for_reader();
             }
         }
         if self.tracks.hidden_count() > 0 {
@@ -7129,9 +7149,9 @@ impl PerfrLiveApp {
         let ruler_resp = ui.interact(ruler, ui.id().with("perfr_ruler"), Sense::click_and_drag());
         self.handle_time_nav(&ruler_resp, ruler, WheelMode::AlwaysZoom, false, dt);
         self.handle_measure(&ruler_resp, ruler, false, PointerButton::Secondary, false);
+        if !self.in_self_pane { note_ui_rect("ruler", ruler); }
         if ruler_resp.double_clicked() {
-            self.fit_to_content();
-            self.needs_repaint = true;
+            self.fit_for_reader();
         }
         ruler_resp.on_hover_text("Double-click or Home: fit to capture");
         // The ruler's measure overlay is painted *after* the lane area below,
@@ -8991,8 +9011,7 @@ impl PerfrLiveApp {
                     let next =
                         self.vscroll
                             .drag(self.lane_scroll, drag.y, frame_dt, self.vscroll_max);
-                    self.lane_scroll = next;
-                    self.pending_vscroll = Some(next);
+                    self.apply_lane_scroll(next);
                 }
             }
         }
@@ -9031,16 +9050,17 @@ impl PerfrLiveApp {
             Vec2::new(BAR_W - 2.0, handle_h),
         );
         let resp = ui.interact(track, ui.id().with("perfr_lane_scrollbar"), Sense::click_and_drag());
+        if !self.in_self_pane { note_ui_rect("lanes:scrollbar", handle); }
         if resp.dragged() && travel > 0.0 && self.report_splitter_grab.is_none() {
-            let next = self.lane_scroll + resp.drag_delta().y * max_off / travel;
-            self.pending_vscroll = Some(clamp_offset(next, self.vscroll_max));
-            self.needs_repaint = true;
+            let delta = resp.drag_delta().y;
+            if delta != 0.0 {
+                self.apply_lane_scroll(self.lane_scroll + delta * max_off / travel);
+            }
         } else if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 if !handle.contains(p) {
                     let page = if p.y < handle.top() { -view_h } else { view_h };
-                    self.pending_vscroll = Some(clamp_offset(self.lane_scroll + page, self.vscroll_max));
-                    self.needs_repaint = true;
+                    self.apply_lane_scroll(self.lane_scroll + page);
                 }
             }
         }
@@ -9105,17 +9125,13 @@ impl PerfrLiveApp {
             let next = self
                 .vscroll
                 .wheel(self.lane_scroll, scroll.y, dt, self.vscroll_max);
-            self.lane_scroll = next;
-            self.pending_vscroll = Some(next);
+            self.apply_lane_scroll(next);
             consume_scroll_y(ctx);
-            self.needs_repaint = true;
         } else {
             self.vscroll.end_wheel_burst();
             if self.vscroll.is_coasting() && !self.vscroll.is_dragging() {
                 let next = self.vscroll.tick(self.lane_scroll, dt, self.vscroll_max);
-                self.lane_scroll = next;
-                self.pending_vscroll = Some(next);
-                self.needs_repaint = true;
+                self.apply_lane_scroll(next);
             }
         }
     }
@@ -9253,9 +9269,7 @@ impl PerfrLiveApp {
             }
         }
         if ctx.input(|i| i.key_pressed(Key::Home)) {
-            self.story.release_camera();
-            self.fit_to_content();
-            self.needs_repaint = true;
+            self.fit_for_reader();
         }
         if !self.in_self_pane && ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::O)) {
             self.open_file_dialog();
@@ -9354,12 +9368,13 @@ impl PerfrLiveApp {
 
     fn nudge_vscroll(&mut self, ratio: f32, view_h: f32) {
         self.vscroll.cancel();
-        let next = clamp_offset(self.lane_scroll - ratio * view_h.max(1.0), self.vscroll_max);
-        self.pending_vscroll = Some(next);
-        self.lane_scroll = next;
+        self.apply_lane_scroll(self.lane_scroll - ratio * view_h.max(1.0));
     }
 
     fn focus_log_time(&mut self, ns: u64) {
+        // A click on a log line is the reader's move: a story that still
+        // had the camera put the window back on the next frame.
+        self.story.release_camera();
         let span = (self.t1 - self.t0).max(1.0);
         let mid = ns as f64;
         self.t0 = mid - span * 0.5;

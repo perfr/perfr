@@ -3258,6 +3258,105 @@ fn a_window_the_reader_chose_under_a_story_is_kept_when_the_file_is_all_in() {
     assert_eq!((page.app.t0, page.app.t1), (whole.app.t0, whole.app.t1));
 }
 
+/// A capture with more tracks than fit, under a story that holds the
+/// camera on its first step.
+fn scrolling_page_under_a_story() -> Page {
+    let mut page = many_thread_page(200);
+    page.app.story.load_demo();
+    page.frames(4);
+    assert!(page.app.story.locks_layout(), "the story has the camera");
+    assert!(page.app.vscroll_max > 0.0, "the lanes are taller than the view");
+    assert_eq!(page.app.lane_scroll, 0.0, "the step is at the top of the lanes");
+    page
+}
+
+fn over_the_lanes(page: &Page) -> Pos2 {
+    Pos2::new(page.size.x - 80.0, page.size.y - 120.0)
+}
+
+#[test]
+fn the_wheel_scrolls_the_lanes_under_a_story_and_they_stay() {
+    let mut page = scrolling_page_under_a_story();
+    let at = over_the_lanes(&page);
+    page.frame(vec![Event::PointerMoved(at)]);
+    page.frame(vec![wheel(-120.0)]);
+    let scrolled = page.app.lane_scroll;
+    assert!(scrolled > 0.0, "the wheel moved nothing");
+    page.frames(30);
+    assert!(page.app.lane_scroll >= scrolled, "the story put the lanes back: {scrolled} -> {}", page.app.lane_scroll);
+    assert!(!page.app.story.locks_layout(), "the camera is the reader's after a scroll");
+
+    // The story is still there: the next step takes the camera again.
+    page.key(Key::CloseBracket);
+    page.frames(2);
+    assert!(page.app.story.locks_layout());
+    assert!(page.texts.iter().any(|t| t.starts_with("2 / ")), "] is step 2: {:?}", page.texts);
+}
+
+#[test]
+fn the_keys_scroll_the_lanes_under_a_story_and_they_stay() {
+    let mut page = scrolling_page_under_a_story();
+    page.key(Key::PageDown);
+    let paged = page.app.lane_scroll;
+    assert!(paged > 0.0, "Page Down moved nothing");
+    page.frames(10);
+    assert_eq!(page.app.lane_scroll, paged, "the story put the lanes back after Page Down");
+
+    let mut page = scrolling_page_under_a_story();
+    page.frame(vec![key_event(Key::ArrowDown, true)]);
+    page.frames(10);
+    page.frame(vec![key_event(Key::ArrowDown, false)]);
+    let held = page.app.lane_scroll;
+    assert!(held > 0.0, "holding Down moved nothing");
+    page.frames(10);
+    assert_eq!(page.app.lane_scroll, held, "the story put the lanes back after the Down key");
+}
+
+#[test]
+fn the_scrollbar_scrolls_the_lanes_under_a_story_and_they_stay() {
+    let mut page = scrolling_page_under_a_story();
+    let grab = page.rect_of("lanes:scrollbar").expect("the scrollbar's handle").center();
+    let to = grab + Vec2::new(0.0, 120.0);
+    page.drag(grab, to);
+    page.release(to);
+    page.frames(2);
+    let dragged = page.app.lane_scroll;
+    assert!(dragged > 0.0, "the scrollbar moved nothing");
+    page.frames(10);
+    assert_eq!(page.app.lane_scroll, dragged, "the story put the lanes back after the scrollbar");
+}
+
+#[test]
+fn a_fit_or_a_log_line_moves_the_window_under_a_story_and_it_stays() {
+    // The demo's second step is a window on the middle of the capture.
+    let mut page = scrolling_page_under_a_story();
+    page.key(Key::CloseBracket);
+    page.frames(120);
+    let step = (page.app.t0, page.app.t1);
+    let all = page.app.content_span().expect("events have a span");
+    assert!(step.0 > all.0 && step.1 < all.1, "step 2 is inside the capture: {step:?} of {all:?}");
+
+    // A double click on the ruler fits the capture.
+    let ruler = page.rect_of("ruler").expect("the ruler");
+    page.click(ruler.center());
+    page.click(ruler.center());
+    let fitted = (page.app.t0, page.app.t1);
+    assert!(fitted.0 < step.0 && fitted.1 > step.1, "the double click fitted nothing: {fitted:?}");
+    page.frames(10);
+    assert_eq!((page.app.t0, page.app.t1), fitted, "the story took the window back after a fit");
+
+    // A log line's time is centred, as a click on the line asks.
+    let mut page = scrolling_page_under_a_story();
+    page.key(Key::CloseBracket);
+    page.frames(120);
+    let step = (page.app.t0, page.app.t1);
+    page.app.focus_log_time(all.0 as u64);
+    let centred = (page.app.t0, page.app.t1);
+    assert_ne!(centred, step);
+    page.frames(10);
+    assert_eq!((page.app.t0, page.app.t1), centred, "the story took the window back after a log line");
+}
+
 #[test]
 fn a_story_with_no_steps_leaves_the_view_to_the_capture() {
     use crate::net::StreamPiece::{Begin, Bytes, End};

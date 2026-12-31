@@ -20,7 +20,7 @@
 //! headers on its standard input.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -595,9 +595,11 @@ pub fn login(opts: &LoginOpts, env: &Env, http: &dyn Http, input: &mut dyn Read,
         err.flush().ok();
     }
     let mut text = String::new();
-    // One line, and not more than a token could ever be.
-    input.take(4096).read_to_string(&mut text).map_err(|error| format!("could not read the token: {error}"))?;
-    let token = text.lines().next().unwrap_or("").trim();
+    // One line, and not more than a token could ever be. It ends at the
+    // newline: a terminal sends no end of input when Enter is pressed, so
+    // reading to the end would wait there for Ctrl-D.
+    std::io::BufReader::new(input.take(4096)).read_line(&mut text).map_err(|error| format!("could not read the token: {error}"))?;
+    let token = text.trim();
     if token.is_empty() || token.contains(char::is_whitespace) {
         return Err(format!("no token given. One is made on {site}/account."));
     }
@@ -925,6 +927,27 @@ mod tests {
         let mut err = Vec::new();
         logout(&LoginOpts::default(), &env, &mut err).unwrap();
         assert!(String::from_utf8(err).unwrap().contains("no token"));
+    }
+
+    /// A terminal: it hands over the line that was typed, and has no end.
+    /// A second read would block for good, which here is a panic.
+    struct Terminal(Option<&'static [u8]>);
+
+    impl Read for Terminal {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let line = self.0.take().expect("login read past the line that was typed");
+            buf[..line.len()].copy_from_slice(line);
+            Ok(line.len())
+        }
+    }
+
+    #[test]
+    fn login_is_done_reading_at_the_end_of_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path(), None);
+        let fake = Fake { me: Some((200, ME.into())), ..Default::default() };
+        login(&LoginOpts::default(), &env, &fake, &mut Terminal(Some(b"perfr_typed\n")), true, &mut Vec::new()).unwrap();
+        assert_eq!(token_for("https://perfr.dev", &env).as_deref(), Some("perfr_typed"));
     }
 
     #[test]

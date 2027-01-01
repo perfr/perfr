@@ -42,12 +42,12 @@ export interface InitOutput {
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
   readonly __wbindgen_export_7: WebAssembly.Table;
   readonly closure143_externref_shim: (a: number, b: number, c: any) => void;
-  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h98466e06b210c2a4: (a: number, b: number) => void;
-  readonly closure790_externref_shim: (a: number, b: number, c: any) => void;
-  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h625385d2eaf5f839_multivalue_shim: (a: number, b: number) => [number, number];
+  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h723a5019c93f9272: (a: number, b: number) => void;
+  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h2007322972f9f647_multivalue_shim: (a: number, b: number) => [number, number];
   readonly __externref_table_dealloc: (a: number) => void;
-  readonly closure1499_externref_shim: (a: number, b: number, c: any) => void;
-  readonly closure3207_externref_shim: (a: number, b: number, c: any, d: any) => void;
+  readonly closure833_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure1539_externref_shim: (a: number, b: number, c: any) => void;
+  readonly closure3247_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_thread_destroy: (a?: number, b?: number, c?: number) => void;
   readonly __wbindgen_start: (a: number) => void;
 }
